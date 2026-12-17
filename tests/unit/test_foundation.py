@@ -365,7 +365,7 @@ class TestCli:
         assert main(["run", "--task", "t", "--budget-cap", "11"]) == 5
         assert "run_budget_cap_usd" in capsys.readouterr().err
 
-    @pytest.mark.parametrize("command", ["migrate", "reap-reservations", "eval"])
+    @pytest.mark.parametrize("command", ["eval"])
     def test_later_gate_commands_are_honest_stubs(
         self, command: str, capsys: pytest.CaptureFixture[str]
     ) -> None:

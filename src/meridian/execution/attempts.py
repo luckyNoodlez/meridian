@@ -25,9 +25,10 @@ Per tier (values from models.yaml):
   ``schema_validation_failed``;
 * an OPEN circuit breaker skips its alias without any HTTP wait.
 
-Reservations (spec 5.4 / 6.2). ``ReservationPort`` is the contract the Gate 4
-Postgres ledger will implement; Gate 3 ships ``ZeroCostReservations``, an
-in-memory state tracker that charges $0. Rules enforced here:
+Reservations (spec 5.4 / 6.2). ``ReservationPort`` is the contract implemented
+by ``persistence.postgres_store.PostgresLedger`` (authoritative) and
+``budgets.ledger.InMemoryLedger`` (Gate 4); ``ZeroCostReservations`` remains the
+runner's mock-mode default, a state tracker that charges $0. Rules enforced here:
 reserved -> released_unexecuted if we never dispatched; executing ->
 uncertain on timeout, transport error, cancellation or missing cost (never
 auto-refunded); executing -> reconciled only with a known cost (MockClient
@@ -116,8 +117,8 @@ _ALLOWED_TRANSITIONS: Final[dict[ReservationStatus, frozenset[ReservationStatus]
 class ZeroCostReservations:
     """Gate 3 stand-in for the Postgres ledger: enforces the state machine, charges $0.
 
-    It is NOT a budget ledger (no caps, no persistence); ``budgets/ledger.py``
-    replaces it at Gate 4.
+    It is NOT a budget ledger (no caps, no persistence). Pass a real ledger
+    (``PostgresLedger`` / ``InMemoryLedger``) as ``reservations=`` to enforce caps.
     """
 
     def __init__(self, *, new_id: Callable[[], str] | None = None) -> None:

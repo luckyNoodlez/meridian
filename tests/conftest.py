@@ -7,6 +7,14 @@ patches the socket layer so any TCP/UDP connect or DNS lookup raises
 The only exemption is ``socket.socketpair()``: on Windows, CPython builds it
 from a loopback listen/connect pair, and asyncio uses it for its internal
 self-pipe. Connections made *inside* socketpair() are allowed; nothing else is.
+
+libpq (psycopg) opens its sockets in C, below the Python socket layer, so the
+trap also replaces ``psycopg.Connection.connect`` / ``AsyncConnection.connect``.
+
+Postgres integration tests (``@pytest.mark.postgres``) are skipped unless
+``MERIDIAN_TEST_DATABASE_URL`` or ``DATABASE_URL`` is set. When they do run,
+psycopg may connect and only the database host may be resolved; every other
+socket/DNS operation is still blocked. They work in throwaway schemas.
 """
 
 from __future__ import annotations
@@ -18,7 +26,9 @@ import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+import psycopg
 import pytest
 
 if sys.platform == "win32":
@@ -31,6 +41,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = REPO_ROOT / "config"
 
 _TRUTHY = {"1", "true", "yes", "on"}
+
+# Read once at import: fixtures such as clean_env delete DATABASE_URL later.
+POSTGRES_TEST_DSN: str | None = (
+    os.environ.get("MERIDIAN_TEST_DATABASE_URL") or os.environ.get("DATABASE_URL") or None
+)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if POSTGRES_TEST_DSN:
+        return
+    skip = pytest.mark.skip(
+        reason="Postgres tests need DATABASE_URL (or MERIDIAN_TEST_DATABASE_URL)"
+    )
+    for item in items:
+        if item.get_closest_marker("postgres") is not None:
+            item.add_marker(skip)
 
 
 class OutboundNetworkBlocked(AssertionError):  # noqa: N818 - reads as a test assertion
@@ -56,11 +82,13 @@ def _blocked(what: str) -> Callable[..., Any]:
 
 
 @pytest.fixture(autouse=True)
-def socket_trap(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def socket_trap(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[None]:
     """Fail any test that opens an outbound connection or resolves DNS in mock mode."""
     if not mock_mode_enabled():
         yield
         return
+    postgres_test = request.node.get_closest_marker("postgres") is not None
+    db_host = urlsplit(POSTGRES_TEST_DSN).hostname if postgres_test and POSTGRES_TEST_DSN else None
 
     original_connect = socket.socket.connect
     original_connect_ex = socket.socket.connect_ex
@@ -89,7 +117,19 @@ def socket_trap(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(socket.socket, "sendto", _blocked("socket.sendto"))
     monkeypatch.setattr(socket, "socketpair", guarded_socketpair)
     monkeypatch.setattr(socket, "create_connection", _blocked("socket.create_connection"))
-    monkeypatch.setattr(socket, "getaddrinfo", _blocked("socket.getaddrinfo (DNS)"))
+    original_getaddrinfo = socket.getaddrinfo
+
+    def guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if db_host is not None and host == db_host:
+            return original_getaddrinfo(host, *args, **kwargs)  # the test database only
+        raise OutboundNetworkBlocked("network access blocked in MOCK_LLM=true: socket.getaddrinfo")
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    if not postgres_test:
+        monkeypatch.setattr(psycopg.Connection, "connect", _blocked("psycopg.Connection.connect"))
+        monkeypatch.setattr(
+            psycopg.AsyncConnection, "connect", _blocked("psycopg.AsyncConnection.connect")
+        )
     monkeypatch.setattr(socket, "gethostbyname", _blocked("socket.gethostbyname (DNS)"))
     monkeypatch.setattr(socket, "gethostbyname_ex", _blocked("socket.gethostbyname_ex (DNS)"))
     monkeypatch.setattr(socket, "gethostbyaddr", _blocked("socket.gethostbyaddr (DNS)"))

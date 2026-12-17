@@ -2,7 +2,9 @@
 
 Gate 3 scope: ``run`` executes the pipeline in mock mode (MOCK_LLM=true, zero
 network, MockClient); live mode exits with a config error until the gateway
-client lands in Gate 5. Commands whose engines arrive in later gates exit with
+client lands in Gate 5. Gate 4 adds ``migrate`` and ``reap-reservations``,
+which talk to Postgres and therefore refuse to run while MOCK_LLM=true (mock
+mode is zero-network). Commands whose engines arrive in later gates exit with
 code 3 and say which gate provides them, instead of pretending to work.
 """
 
@@ -13,6 +15,7 @@ import sys
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Final
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -27,13 +30,13 @@ EXIT_NOT_IMPLEMENTED: Final = 3
 EXIT_CONFIG: Final = 4
 EXIT_INVALID_REQUEST: Final = 5
 EXIT_RUN_FAILED: Final = 6
+EXIT_DATABASE: Final = 7
 _SUCCESS_STATUSES: Final = frozenset({"ok", "ok_with_warnings", "clarification_required"})
 
 _NOT_YET: Final = {
-    "migrate": "Gate 4 (Postgres migrations)",
-    "reap-reservations": "Gate 4 (budget ledger reaper)",
     "eval": "Gate 8 (strategy evaluation harness)",
 }
+_MIN_TTL_S: Final = 120  # == budgets.reservations.MIN_RESERVATION_TTL_S (kept import-free)
 
 
 def _decimal_arg(value: str) -> Decimal:
@@ -46,10 +49,28 @@ def _decimal_arg(value: str) -> Decimal:
     return parsed
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be >= 1")
+    return parsed
+
+
+def _ttl_arg(value: str) -> int:
+    parsed = _positive_int(value)
+    if parsed < _MIN_TTL_S:
+        # Shorter TTLs could reap an attempt whose HTTP call is still running.
+        raise argparse.ArgumentTypeError(f"must be >= {_MIN_TTL_S} seconds")
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meridian",
-        description="MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 3 local mock).",
+        description="MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 4, local mock + ledger).",
     )
     parser.add_argument("--version", action="version", version=f"meridian {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
@@ -65,8 +86,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--category", default="unspecified", help="Caller task category.")
 
-    sub.add_parser("migrate", help="Apply SQL migrations (Gate 4).")
-    sub.add_parser("reap-reservations", help="Resolve stale budget reservations (Gate 4).")
+    migrate = sub.add_parser(
+        "migrate", help="Apply pending Postgres migrations (needs MOCK_LLM=false, DATABASE_URL)."
+    )
+    migrate.add_argument(
+        "--dry-run", action="store_true", help="List pending migrations without applying them."
+    )
+    reap = sub.add_parser(
+        "reap-reservations",
+        help="Resolve stale budget reservations: reserved -> released, executing -> uncertain.",
+    )
+    reap.add_argument(
+        "--ttl-seconds",
+        type=_ttl_arg,
+        default=_MIN_TTL_S,
+        help=f"Reservations idle longer than this are stale (>= {_MIN_TTL_S}). Default: 120",
+    )
+    reap.add_argument(
+        "--limit", type=_positive_int, default=500, help="Max reservations per pass. Default: 500"
+    )
+    reap.add_argument(
+        "--dry-run", action="store_true", help="Count stale reservations without changing them."
+    )
     sub.add_parser("eval", help="Run the strategy evaluation harness (Gate 8).")
     sub.add_parser(
         "check-config",
@@ -134,6 +175,102 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return EXIT_OK if response.status in _SUCCESS_STATUSES else EXIT_RUN_FAILED
 
 
+def _database_url(command: str) -> str | None:
+    """DATABASE_URL for a Postgres command, or None after printing why not."""
+    from meridian.config import Settings  # noqa: PLC0415 - keep --help free of config IO
+
+    try:
+        settings = Settings()
+    except ValidationError as exc:
+        fields = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()})
+        print(f"config error: invalid environment settings: {', '.join(fields)}", file=sys.stderr)
+        return None
+    if settings.mock_llm:
+        print(
+            f"config error: `meridian {command}` connects to Postgres; MOCK_LLM=true is "
+            "zero-network. Set MOCK_LLM=false and DATABASE_URL.",
+            file=sys.stderr,
+        )
+        return None
+    if settings.database_url is None:
+        print(f"config error: `meridian {command}` requires DATABASE_URL", file=sys.stderr)
+        return None
+    url = settings.database_url.get_secret_value()
+    if urlsplit(url).scheme not in {"postgresql", "postgres"}:
+        print("config error: DATABASE_URL must be a postgresql:// URL", file=sys.stderr)
+        return None
+    return url
+
+
+def _cmd_migrate(args: argparse.Namespace) -> int:
+    dsn = _database_url("migrate")
+    if dsn is None:
+        return EXIT_CONFIG
+    from meridian.errors import MeridianError  # noqa: PLC0415
+    from meridian.persistence.migrate import migrate  # noqa: PLC0415
+    from meridian.persistence.postgres_store import PostgresDatabase, run_async  # noqa: PLC0415
+
+    async def _go() -> int:
+        async with await PostgresDatabase.open(dsn, min_size=1, max_size=1) as db:
+            report = await migrate(db, dry_run=args.dry_run)
+        if args.dry_run:
+            print(f"pending: {', '.join(report.pending) or '(none)'}")
+            print(f"already_applied: {', '.join(report.already_applied) or '(none)'}")
+        elif report.applied:
+            print(f"applied: {', '.join(report.applied)}")
+        else:
+            print(f"up to date ({len(report.already_applied)} migration(s) applied)")
+        return EXIT_OK
+
+    try:
+        return run_async(_go())
+    except MeridianError as exc:
+        print(f"database error: {exc.safe_message}", file=sys.stderr)
+        return EXIT_DATABASE
+
+
+def _cmd_reap(args: argparse.Namespace) -> int:
+    dsn = _database_url("reap-reservations")
+    if dsn is None:
+        return EXIT_CONFIG
+    from meridian.errors import MeridianError  # noqa: PLC0415
+    from meridian.persistence.postgres_store import (  # noqa: PLC0415
+        PostgresDatabase,
+        count_stale_reservations,
+        reap_stale_reservations,
+        run_async,
+    )
+
+    async def _go() -> int:
+        async with await PostgresDatabase.open(dsn, min_size=1, max_size=1) as db:
+            if args.dry_run:
+                counts = await count_stale_reservations(db, ttl_s=args.ttl_seconds)
+                print(
+                    f"stale (ttl={args.ttl_seconds}s): reserved={counts['reserved']} "
+                    f"executing={counts['executing']}; nothing changed (dry run)"
+                )
+                return EXIT_OK
+            result = await reap_stale_reservations(db, ttl_s=args.ttl_seconds, limit=args.limit)
+        print(
+            f"reaped (ttl={args.ttl_seconds}s): released_unexecuted={result.released_unexecuted} "
+            f"uncertain={result.uncertain} skipped={result.skipped}"
+        )
+        if result.uncertain:
+            print(
+                f"note: {result.uncertain} executing reservation(s) are now uncertain. Their "
+                "estimates stay booked (never refunded) until an operator reconciles them "
+                "against the provider invoice.",
+                file=sys.stderr,
+            )
+        return EXIT_OK
+
+    try:
+        return run_async(_go())
+    except MeridianError as exc:
+        print(f"database error: {exc.safe_message}", file=sys.stderr)
+        return EXIT_DATABASE
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -142,6 +279,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_check_config()
     if command == "run":
         return _cmd_run(args)
+    if command == "migrate":
+        return _cmd_migrate(args)
+    if command == "reap-reservations":
+        return _cmd_reap(args)
     print(
         f"`meridian {command}` is not implemented yet: arrives in {_NOT_YET[command]}.",
         file=sys.stderr,

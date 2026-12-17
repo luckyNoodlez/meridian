@@ -1,9 +1,9 @@
 """Zero-IO in-memory repository for strict local mock mode (MOCK_LLM=true).
 
-Mirrors the run / idempotency / telemetry operations that the Postgres
-repositories will provide at Gate 4, so the pipeline can run with no Docker,
-no Postgres and no network. Budget reservations are NOT here: the mock budget
-ledger belongs to ``budgets/ledger.py`` (Gate 4).
+Mirrors the run / idempotency / telemetry operations of the Postgres store
+(``persistence/postgres_store.py``), so the pipeline can run with no Docker,
+no Postgres and no network. Budget reservations are NOT here: the in-memory
+budget ledger is ``budgets/ledger.py``.
 
 Process-local and single-instance by design. All methods are ``async`` to keep
 the same call shape as the real repositories.
@@ -14,16 +14,30 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import StrEnum
 from typing import Literal
 
 from meridian.errors import IdempotencyConflictError, InternalError
+from meridian.execution.idempotency import DEFAULT_IDEMPOTENCY_LEASE_S, IdempotencyClaim
+from meridian.persistence.ports import (
+    LEASE_EXPIRED_ERROR_CODE,
+    IdempotencyOutcome,
+    IdempotencyResult,
+    RunRecord,
+    RunStatus,
+)
 from meridian.schemas.common import OutcomeStatus, RequestMode
 from meridian.schemas.responses import AttemptRecord, NodeEvent
 
-RunStatus = Literal["running"] | OutcomeStatus
+__all__ = [
+    "IdempotencyOutcome",
+    "IdempotencyResult",
+    "MockStore",
+    "RunRecord",
+    "RunStatus",
+]
+
 Clock = Callable[[], datetime]
 
 
@@ -31,38 +45,9 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-@dataclass(frozen=True, slots=True)
-class RunRecord:
-    run_id: str
-    caller_id: str
-    budget_date: date
-    mode: RequestMode
-    status: RunStatus
-    cap_usd: Decimal
-    task_sha256: str
-    pricing_version: str
-    expires_at: datetime
-    created_at: datetime
-    reserved_usd: Decimal = Decimal("0")
-    settled_usd: Decimal = Decimal("0")
-    uncertain_usd: Decimal = Decimal("0")
-    budget_overrun: bool = False
-    response_json: str | None = None
-    error_code: str | None = None
-    completed_at: datetime | None = None
-
-
-class IdempotencyOutcome(StrEnum):
-    NEW = "new"
-    IN_PROGRESS = "in_progress"
-    REPLAY = "replay"
-
-
-@dataclass(frozen=True, slots=True)
-class IdempotencyResult:
-    outcome: IdempotencyOutcome
-    run_id: str
-    response_json: str | None = None
+def _check_cap(cap_usd: Decimal) -> None:
+    if not isinstance(cap_usd, Decimal) or cap_usd <= 0:
+        raise InternalError("run cap must be a positive Decimal")
 
 
 @dataclass(slots=True)
@@ -97,26 +82,117 @@ class MockStore:
         pricing_version: str,
         retention_days: int,
     ) -> RunRecord:
-        if not isinstance(cap_usd, Decimal) or cap_usd <= 0:
-            raise InternalError("run cap must be a positive Decimal")
+        _check_cap(cap_usd)
         async with self._lock:
-            if run_id in self._runs:
-                raise InternalError("duplicate run_id")
-            now = self.clock()
-            record = RunRecord(
+            return self._insert_run(
                 run_id=run_id,
                 caller_id=caller_id,
-                budget_date=now.date(),
                 mode=mode,
-                status="running",
                 cap_usd=cap_usd,
                 task_sha256=task_sha256,
                 pricing_version=pricing_version,
-                expires_at=now + timedelta(days=retention_days),
+                retention_days=retention_days,
+            )
+
+    async def start_run(
+        self,
+        *,
+        run_id: str,
+        caller_id: str,
+        mode: RequestMode,
+        cap_usd: Decimal,
+        task_sha256: str,
+        pricing_version: str,
+        retention_days: int,
+        claim: IdempotencyClaim | None = None,
+        lease_s: float = DEFAULT_IDEMPOTENCY_LEASE_S,
+    ) -> IdempotencyResult:
+        """Create the run and claim its idempotency key in one atomic step.
+
+        Same outcomes as ``PostgresRunStore.start_run``: NEW (run created),
+        IN_PROGRESS, REPLAY (stored response, no new run), or
+        ``IdempotencyConflictError`` for a different request under the same key.
+        An in-progress key whose lease expired is taken over by the new run and
+        the abandoned run is marked failed.
+        """
+        _check_cap(cap_usd)
+
+        def insert_run() -> RunRecord:
+            return self._insert_run(
+                run_id=run_id,
+                caller_id=caller_id,
+                mode=mode,
+                cap_usd=cap_usd,
+                task_sha256=task_sha256,
+                pricing_version=pricing_version,
+                retention_days=retention_days,
+            )
+
+        async with self._lock:
+            if claim is None:
+                insert_run()
+                return IdempotencyResult(IdempotencyOutcome.NEW, run_id)
+            key = (caller_id, claim.idempotency_key)
+            row = self._idempotency.get(key)
+            now = self.clock()
+            if row is not None:
+                if row.request_hash != claim.request_hash:
+                    raise IdempotencyConflictError()
+                if row.state == "completed":
+                    stored = self._runs.get(row.run_id)
+                    if stored is None or stored.response_json is None:
+                        raise InternalError("completed idempotency key has no stored response")
+                    return IdempotencyResult(
+                        IdempotencyOutcome.REPLAY, row.run_id, stored.response_json
+                    )
+                if row.lease_expires_at > now:
+                    return IdempotencyResult(IdempotencyOutcome.IN_PROGRESS, row.run_id)
+                abandoned = self._runs.get(row.run_id)
+                if abandoned is not None and abandoned.status == "running":
+                    self._runs[row.run_id] = replace(
+                        abandoned,
+                        status="failed",
+                        error_code=LEASE_EXPIRED_ERROR_CODE,
+                        completed_at=now,
+                    )
+            insert_run()
+            self._idempotency[key] = _IdempotencyRow(
+                request_hash=claim.request_hash,
+                run_id=run_id,
+                state="in_progress",
+                lease_expires_at=now + timedelta(seconds=lease_s),
                 created_at=now,
             )
-            self._runs[run_id] = record
-            return record
+            return IdempotencyResult(IdempotencyOutcome.NEW, run_id)
+
+    def _insert_run(
+        self,
+        *,
+        run_id: str,
+        caller_id: str,
+        mode: RequestMode,
+        cap_usd: Decimal,
+        task_sha256: str,
+        pricing_version: str,
+        retention_days: int,
+    ) -> RunRecord:
+        if run_id in self._runs:
+            raise InternalError("duplicate run_id")
+        now = self.clock()
+        record = RunRecord(
+            run_id=run_id,
+            caller_id=caller_id,
+            budget_date=now.date(),
+            mode=mode,
+            status="running",
+            cap_usd=cap_usd,
+            task_sha256=task_sha256,
+            pricing_version=pricing_version,
+            expires_at=now + timedelta(days=retention_days),
+            created_at=now,
+        )
+        self._runs[run_id] = record
+        return record
 
     async def get_run(self, run_id: str) -> RunRecord | None:
         async with self._lock:
@@ -144,6 +220,10 @@ class MockStore:
                 completed_at=self.clock(),
             )
             self._runs[run_id] = updated
+            # Same transaction semantics as Postgres: the key completes with the run.
+            for row in self._idempotency.values():
+                if row.run_id == run_id:
+                    row.state = "completed"
             return updated
 
     # ----------------------------------------------------------- idempotency
@@ -154,7 +234,7 @@ class MockStore:
         idempotency_key: str,
         request_hash: str,
         run_id: str,
-        lease_s: float = 360.0,
+        lease_s: float = DEFAULT_IDEMPOTENCY_LEASE_S,
     ) -> IdempotencyResult:
         """Atomic equivalent of INSERT ... ON CONFLICT DO NOTHING + conflict checks."""
         async with self._lock:
