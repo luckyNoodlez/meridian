@@ -1,0 +1,52 @@
+# --- Secrets & environment -------------------------------------------------
+.env
+.env.*
+!.env.example
+*.env
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+*caller_keys*
+
+# --- Serialized programs / pickles (never load in prod) --------------------
+*.pkl
+*.pickle
+*.joblib
+*.cloudpickle
+
+# --- Local database dumps & data -------------------------------------------
+pgdata/
+*.dump
+*.backup
+*.bak
+*.sql.gz
+*.sqlite
+*.sqlite3
+*.db
+dumps/
+
+# --- Python / tooling ------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# --- Editors / OS ------------------------------------------------------------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

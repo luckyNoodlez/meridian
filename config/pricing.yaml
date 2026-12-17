@@ -1,0 +1,23 @@
+# MERIDIAN v1.0 pricing table (Decimal USD per 1M tokens).
+# ALL rates are intentionally null: real prices must be filled in from the
+# provider's official price page, with source_url and effective_date, before
+# any live spend is enabled [U31]. MERIDIAN refuses to start in live mode while
+# any alias is unpriced and not explicitly marked is_free.
+#
+# Rules:
+#   - Rates are QUOTED strings (parsed as Decimal, never float).
+#   - null rate + is_free: false  => cost is "uncertain", never $0.00.
+#   - pricing_version is a human label; the loader also computes a SHA-256 of
+#     this file, which is what gets stored on each run.
+pricing_version: "unset-2026-12"
+currency: USD
+
+aliases:
+  l1-primary: { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l1-backup:  { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l2-primary: { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l2-backup:  { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l3-primary: { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l3-backup:  { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l4-primary: { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }
+  l4-backup:  { input_usd_per_1m: null, output_usd_per_1m: null, is_free: false, source_url: null, effective_date: null }

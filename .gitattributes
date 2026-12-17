@@ -1,0 +1,23 @@
+# Normalize all text to LF in the repository and working tree (Windows-safe).
+* text=auto eol=lf
+
+*.py      text eol=lf diff=python
+*.toml    text eol=lf
+*.yaml    text eol=lf
+*.yml     text eol=lf
+*.md      text eol=lf diff=markdown
+*.sql     text eol=lf
+*.json    text eol=lf
+*.jsonl   text eol=lf
+*.sh      text eol=lf
+.env.example text eol=lf
+Dockerfile* text eol=lf
+
+# uv.lock is machine-generated: keep LF, collapse in diffs.
+uv.lock   text eol=lf linguist-generated=true -diff
+
+# Binary
+*.png     binary
+*.jpg     binary
+*.pdf     binary
+*.pkl     binary

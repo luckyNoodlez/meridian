@@ -1,0 +1,53 @@
+# MERIDIAN v1.0 server-controlled policy. Clients can never override any of
+# this (metadata keys such as allow_categories are rejected at the schema).
+version: 1
+
+auto_skip:
+  # Caller-declared categories that MAY skip L2/L3 in auto mode, if all other
+  # deterministic predicates pass. The model never supplies the category.
+  # [A] Conservative starter list: review before enabling auto mode in prod.
+  allowlist:
+    - text_rewrite
+    - summarization
+    - formatting
+  max_task_chars: 1500
+  # High-risk domain disqualifiers (case-insensitive regex, matched against the
+  # task text). Any match forces the full review chain.
+  disqualifiers:
+    security: '\b(security|vulnerab\w*|exploit\w*|malware|pentest\w*|xss|csrf|cve-\d{4}-\d+)\b'
+    auth: '\b(auth\w*|login|password\w*|credential\w*|oauth|jwt|session token|api[ _-]?key)\b'
+    crypto: '\b(crypto\w*|encrypt\w*|decrypt\w*|cipher\w*|private key|hash(ing)? algorithm)\b'
+    sql_ddl: '\b(create|alter|drop|truncate)\s+(table|index|schema|database|view|column)\b'
+    financial: '\b(financ\w*|invest\w*|trading|stocks?|tax(es)?|loan|mortgage|payment\w*|bank\w*)\b'
+    medical: '\b(medic\w*|diagnos\w*|dosage|symptom\w*|prescri\w*|treatment|clinical)\b'
+    legal: '\b(legal\w*|lawsuit|contract\w*|liabilit\w*|attorney|lawyer|court|complian\w*)\b'
+    infrastructure_mutation: '\b(terraform|kubectl|helm|ansible|rm\s+-rf|shutdown|reboot|production (deploy|database)|iam polic\w*|firewall)\b'
+
+limits:
+  max_body_bytes: 262144          # 256 KiB, HTTP 413 above this
+  max_task_chars: 16000
+  max_task_bytes: 48000
+  max_sources: 10
+  max_sources_total_bytes: 100000
+  max_metadata_entries: 16
+  max_metadata_key_chars: 64
+  max_metadata_value_chars: 256
+  max_run_budget_cap_usd: "10.00"
+
+forbidden_metadata_keys:
+  - allow_categories
+  - bypass_guard
+  - skip_layers
+  - override_route
+  - user
+
+concurrency:                      # [D] process-local only (no Redis in v1.0)
+  max_inflight_runs: 8            # [A] asyncio.Semaphore size, tune after benchmarks
+  per_caller_tokens_per_minute: 30  # [A] coarse token bucket refill
+  per_caller_burst: 10            # [A]
+
+guardrails:
+  required: false                 # if true and Guardrails unavailable -> fail closed
+
+retention:
+  retention_days: 30              # runs.expires_at = now() + retention_days

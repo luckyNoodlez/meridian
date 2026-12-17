@@ -1,0 +1,73 @@
+# MERIDIAN v1.0 logical model aliases, tiers, timeouts and context caps.
+# Real provider model IDs are NEVER stored here: LiteLLM maps each alias to a
+# model via environment variables in the litellm container only [U30].
+# Tags: [D] spec decision, [A] assumption awaiting review, [U] verify before live use.
+version: 1
+
+tiers:
+  l1:
+    attempt_timeout_s: 20           # [D] spec 5.2
+    aliases: [l1-primary, l1-backup]
+    max_attempts_per_alias: 2       # [D] 1 initial + 1 retry
+    max_total_attempts: 3           # [D] e.g. primary#1 -> primary#2 -> backup#1
+    max_output_tokens: 2048         # [A] placeholder cap, tune at Gate 5 [U36]
+  l2:
+    attempt_timeout_s: 60
+    aliases: [l2-primary, l2-backup]
+    max_attempts_per_alias: 2
+    max_total_attempts: 3
+    max_output_tokens: 2048         # [A]
+  l3:
+    attempt_timeout_s: 60
+    aliases: [l3-primary, l3-backup]
+    max_attempts_per_alias: 2
+    max_total_attempts: 3
+    max_output_tokens: 3072         # [A]
+  l4:
+    attempt_timeout_s: 60
+    aliases: [l4-primary, l4-backup]
+    max_attempts_per_alias: 2
+    max_total_attempts: 3
+    max_output_tokens: 4096         # [A]
+  repair:
+    attempt_timeout_s: 45           # [D] 1 attempt per repair round, no nested retry
+    aliases: [l4-primary]           # [A] repair runs on the L4 primary alias
+    max_attempts_per_alias: 1
+    max_total_attempts: 1
+    max_output_tokens: 4096         # [A]
+
+# Context caps are MERIDIAN's own ceilings, not claims about any model.
+# Keep each value <= the selected model's documented context window [U30].
+aliases:
+  l1-primary: { tier: l1, context_window_tokens: 16000 }
+  l1-backup:  { tier: l1, context_window_tokens: 16000 }
+  l2-primary: { tier: l2, context_window_tokens: 32000 }
+  l2-backup:  { tier: l2, context_window_tokens: 32000 }
+  l3-primary: { tier: l3, context_window_tokens: 32000 }
+  l3-backup:  { tier: l3, context_window_tokens: 32000 }
+  l4-primary: { tier: l4, context_window_tokens: 64000 }
+  l4-backup:  { tier: l4, context_window_tokens: 64000 }
+
+deadlines:
+  auto_short_s: 90                  # [D] auto mode without escalation
+  full_s: 360                       # [D] full / escalated auto, from original start
+  min_remaining_for_attempt_s: 5.0  # [D] no new attempt below this
+  http_timeout_margin_s: 2.0        # [D] http_timeout = min(tier, remaining - 2.0)
+
+backoff:
+  base_s: 1.0                       # [D] min(max_s, base_s * 2**(attempt-1)) + full jitter
+  max_s: 4.0
+  retry_after_margin_s: 5.0         # [D] honor Retry-After only if <= min(4.0, remaining - 5.0)
+
+context:
+  safety_margin_tokens: 256         # [D] spec 4.3
+  fallback_bytes_per_token: 3.0     # [D] ceil(utf8_bytes / 3.0) when no tokenizer [U]
+
+circuit_breaker:                    # [D] process-local, per alias
+  failure_threshold: 5
+  window_s: 60
+  open_cooldown_s: 30
+  half_open_probes: 1
+
+repair:
+  max_rounds: 2                     # [D] invariant: <= 2 repairs, then fail closed
