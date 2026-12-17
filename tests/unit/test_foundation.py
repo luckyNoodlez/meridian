@@ -349,13 +349,14 @@ class TestCli:
         assert main(["check-config"]) == EXIT_CONFIG
         assert "DATABASE_URL" in capsys.readouterr().err
 
-    def test_run_validates_then_reports_not_implemented(
+    def test_run_mock_never_prints_task_secrets(
         self, clean_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
+        # Gate 3: `run` executes the mock pipeline (it was a Gate 1 stub before).
         secret_task = "summarize: " + FAKE_PROVIDER_KEY
-        assert main(["run", "--mode", "auto", "--task", secret_task]) == EXIT_NOT_IMPLEMENTED
+        assert main(["run", "--mode", "auto", "--task", secret_task]) == EXIT_OK
         captured = capsys.readouterr()
-        assert "request valid" in captured.out
+        assert "request valid" in captured.err
         assert FAKE_PROVIDER_KEY not in captured.out + captured.err  # task text never printed
 
     def test_run_rejects_bad_budget(
