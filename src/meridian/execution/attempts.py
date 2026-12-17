@@ -19,7 +19,9 @@ Per tier (values from models.yaml):
   ``<= min(max_s, remaining - 5 s)``; a longer one skips to the backup alias;
 * non-retryable HTTP errors (400/401/403/404...) never retry the same alias.
   They switch to the backup only when the client marks the failure
-  alias-specific; otherwise the tier fails closed immediately;
+  alias-specific; otherwise the tier fails closed immediately with
+  ``GatewayError.to_meridian_error`` (``tier_exhausted``, or
+  ``schema_validation_failed`` for a malformed gateway envelope);
 * a response that fails strict schema validation gets ONE schema-correction
   retry per tier (counted toward the tier limit), then fails closed with
   ``schema_validation_failed``;
@@ -32,7 +34,13 @@ runner's mock-mode default, a state tracker that charges $0. Rules enforced here
 reserved -> released_unexecuted if we never dispatched; executing ->
 uncertain on timeout, transport error, cancellation or missing cost (never
 auto-refunded); executing -> reconciled only with a known cost (MockClient
-reports exactly $0). Settlement after a cancellation runs under
+reports exactly $0).
+
+Live cost (Gate 5, spec 6.2 / 6.3), in order: a gateway contract violation
+(hidden retry / fallback reported by the proxy) => uncertain; else
+``pricing.yaml`` rates x reported usage => ``pricing_table`` (``is_free``
+aliases settle at $0); else the proxy-reported cost => ``provider_reported``;
+else uncertain. Missing usage is never $0. Settlement after a cancellation runs under
 ``asyncio.shield`` with a 3 s timeout.
 
 Every attempt, successful or not, emits exactly one ``AttemptRecord`` keyed by
@@ -54,7 +62,8 @@ from typing import Final, Protocol
 
 from pydantic import ValidationError
 
-from meridian.config import ModelsConfig
+from meridian.budgets.estimates import cost_from_usage
+from meridian.config import ModelsConfig, PricingConfig
 from meridian.context.prompts import ChatMessage
 from meridian.errors import InternalError, SchemaValidationFailedError, TierExhaustedError
 from meridian.execution.circuit_breaker import CircuitBreaker
@@ -78,6 +87,7 @@ _STATUS_BY_ERROR_KIND: Final[dict[GatewayErrorKind, AttemptStatus]] = {
     "timeout": "timeout",
     "transport": "transport_error",
     "http": "http_error",
+    "malformed": "schema_invalid",
 }
 
 
@@ -251,6 +261,7 @@ class AttemptRunner:
         models: ModelsConfig,
         breaker: CircuitBreaker,
         reservations: ReservationPort,
+        pricing: PricingConfig | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         rng: random.Random | None = None,
         monotonic: Callable[[], float] = time.monotonic,
@@ -261,6 +272,7 @@ class AttemptRunner:
         self._models = models
         self._breaker = breaker
         self._reservations = reservations
+        self._pricing = pricing
         self._sleep = sleep
         # Jitter only; not security sensitive.
         self._rng = rng or random.Random()  # noqa: S311
@@ -367,9 +379,7 @@ class AttemptRunner:
             self._breaker.record_success(alias)  # the alias answered; the request was bad
         if not error.retryable:
             if not error.alias_specific:
-                raise TierExhaustedError(
-                    "The gateway rejected the request (non-retryable).", failed_layer=tier
-                )
+                raise error.to_meridian_error(tier) from None
             state.switch(f"{alias}:{error.reason}")
             return
         same_alias_left = state.per_alias[alias] < cfg.max_attempts_per_alias
@@ -484,11 +494,12 @@ class AttemptRunner:
             record = emit(status=status, settlement=settlement, http_status=error.http_status)
             return _Outcome(record=record, response=None, error=error)
 
-        settlement = self._settlement_for(response)
+        settlement = self._settlement_for(response, alias)
         if settlement.cost is not None:
             await _settle(self._reservations.reconcile(reservation_id, actual_usd=settlement.cost))
         else:
-            await _settle(self._reservations.mark_uncertain(reservation_id, reason="missing_cost"))
+            reason = response.gateway_anomaly or "missing_cost"
+            await _settle(self._reservations.mark_uncertain(reservation_id, reason=reason))
         record = emit(
             status="success",
             settlement=settlement,
@@ -498,12 +509,23 @@ class AttemptRunner:
         return _Outcome(record=record, response=response, error=None)
 
     # -------------------------------------------------------------- settlement
-    def _settlement_for(self, response: GatewayResponse) -> _Settlement:
+    def _settlement_for(self, response: GatewayResponse, alias: str) -> _Settlement:
         if self._client.is_mock:
             return self._mock_zero()
+        if response.gateway_anomaly is not None:
+            # The proxy may have made (and billed) more than one provider call.
+            return self._unknown_cost()
+        if self._pricing is not None:
+            priced = cost_from_usage(
+                self._pricing.aliases.get(alias),
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+            )
+            if priced is not None:
+                return _Settlement(status="reconciled", cost_source="pricing_table", cost=priced)
         cost = response.reported_cost_usd
         if cost is None or cost < 0:
-            # Missing cost is never $0 (spec 6.3); pricing-table costs arrive at Gate 4.
+            # Missing cost is never $0 (spec 6.3).
             return self._unknown_cost()
         return _Settlement(status="reconciled", cost_source="provider_reported", cost=cost)
 

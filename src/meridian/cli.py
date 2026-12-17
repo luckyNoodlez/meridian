@@ -1,8 +1,10 @@
 """``meridian`` command-line interface (stdlib argparse, zero network at import).
 
-Gate 3 scope: ``run`` executes the pipeline in mock mode (MOCK_LLM=true, zero
-network, MockClient); live mode exits with a config error until the gateway
-client lands in Gate 5. Gate 4 adds ``migrate`` and ``reap-reservations``,
+``run`` executes the pipeline. MOCK_LLM=true (default): MockClient, in-memory
+store, $0 stand-in ledger, zero network. MOCK_LLM=false (Gate 5): the live
+LiteLLM client, the Postgres run store and the Postgres budget ledger, for a
+caller configured in MERIDIAN_CALLER_KEY_HASHES (``--caller-id``; optional when
+exactly one caller is configured). Gate 4 adds ``migrate`` and ``reap-reservations``,
 which talk to Postgres and therefore refuse to run while MOCK_LLM=true (mock
 mode is zero-network). Commands whose engines arrive in later gates exit with
 code 3 and say which gate provides them, instead of pretending to work.
@@ -14,7 +16,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from urllib.parse import urlsplit
 
 from pydantic import ValidationError
@@ -23,6 +25,10 @@ from meridian import __version__
 from meridian.errors import ConfigurationError
 from meridian.schemas.common import sha256_hex
 from meridian.schemas.requests import PipelineRequest
+
+if TYPE_CHECKING:
+    from meridian.config import AppConfig
+    from meridian.schemas.responses import PipelineResponse
 
 EXIT_OK: Final = 0
 EXIT_USAGE: Final = 2
@@ -70,12 +76,16 @@ def _ttl_arg(value: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meridian",
-        description="MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 4, local mock + ledger).",
+        description=(
+            "MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 5, mock + live LiteLLM client)."
+        ),
     )
     parser.add_argument("--version", action="version", version=f"meridian {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
-    run = sub.add_parser("run", help="Run the pipeline on one task (mock mode until Gate 5).")
+    run = sub.add_parser(
+        "run", help="Run the pipeline on one task (mock by default; live with MOCK_LLM=false)."
+    )
     run.add_argument("--mode", choices=("full", "auto", "clarify"), default="full")
     run.add_argument("--task", required=True, help="Task text (never logged; only its hash).")
     run.add_argument(
@@ -85,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Per-run budget cap in USD (0 < cap <= 10.00). Default: 0.50",
     )
     run.add_argument("--category", default="unspecified", help="Caller task category.")
+    run.add_argument(
+        "--caller-id",
+        default=None,
+        help="Caller whose daily cap applies (live mode; must be configured).",
+    )
 
     migrate = sub.add_parser(
         "migrate", help="Apply pending Postgres migrations (needs MOCK_LLM=false, DATABASE_URL)."
@@ -139,13 +154,32 @@ def _cmd_check_config() -> int:
     return EXIT_OK
 
 
+def _resolve_caller(cfg: AppConfig, requested: str | None) -> str:
+    """Caller id for this run. Live mode: must be a configured caller."""
+    from meridian.pipeline.runner import DEFAULT_CALLER_ID  # noqa: PLC0415
+
+    if cfg.settings.mock_llm:
+        return requested or DEFAULT_CALLER_ID
+    configured = [entry.caller_id for entry in cfg.caller_keys]
+    if requested is None:
+        if len(configured) != 1:
+            raise ConfigurationError(
+                "live mode needs --caller-id naming one MERIDIAN_CALLER_KEY_HASHES caller"
+            )
+        return configured[0]
+    if requested not in configured:
+        raise ConfigurationError("--caller-id is not a caller in MERIDIAN_CALLER_KEY_HASHES")
+    return requested
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     # Imported lazily so `--help` never touches settings, config files or asyncio.
     import asyncio  # noqa: PLC0415
 
     from meridian.config import load_config  # noqa: PLC0415
-    from meridian.execution.client import build_gateway_client  # noqa: PLC0415
-    from meridian.pipeline.runner import PipelineRunner  # noqa: PLC0415
+    from meridian.errors import MeridianError  # noqa: PLC0415
+    from meridian.persistence.postgres_store import run_async  # noqa: PLC0415
+    from meridian.pipeline.factory import open_pipeline_runner  # noqa: PLC0415
 
     try:
         request = PipelineRequest(
@@ -161,7 +195,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return EXIT_INVALID_REQUEST
     try:
         cfg = load_config()
-        runner = PipelineRunner(cfg, client=build_gateway_client(cfg.settings))
+        caller_id = _resolve_caller(cfg, args.caller_id)
     except ConfigurationError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -170,7 +204,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"task_sha256={sha256_hex(request.task)[:12]}...",
         file=sys.stderr,
     )
-    response = asyncio.run(runner.run(request))
+
+    async def _go() -> PipelineResponse:
+        async with open_pipeline_runner(cfg) as runner:
+            return await runner.run(request, caller_id=caller_id)
+
+    try:
+        # Live mode talks to Postgres: psycopg needs run_async's selector loop on Windows.
+        response = asyncio.run(_go()) if cfg.settings.mock_llm else run_async(_go())
+    except ConfigurationError as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    except MeridianError as exc:  # e.g. Postgres unreachable before any model call
+        print(f"database error: {exc.safe_message}", file=sys.stderr)
+        return EXIT_DATABASE
     print(response.model_dump_json(indent=2))
     return EXIT_OK if response.status in _SUCCESS_STATUSES else EXIT_RUN_FAILED
 

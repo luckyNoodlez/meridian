@@ -5,11 +5,18 @@ performs exactly one HTTP request per ``complete()`` call: it never retries,
 never falls back to another alias and never sleeps (the application in
 ``execution/attempts.py`` is the single retry owner, spec 1.4 / 5.2).
 
-Gate 3 ships only ``MockClient``: deterministic, zero network, zero cost. It
-imports no HTTP library and opens no socket; the socket-trap fixture proves
-that in the test suite. The LiteLLM-backed client (httpx with
-``max_retries=0``) arrives in Gate 5; until then live mode refuses to build a
-client instead of pretending.
+Two implementations:
+
+* ``MockClient`` (this module): deterministic, zero network, zero cost. It
+  imports no HTTP library and opens no socket; the socket-trap fixture proves
+  that in the test suite.
+* ``LiteLLMClient`` (``execution/litellm_client.py``, Gate 5): one httpx POST
+  to the stateless LiteLLM proxy per call, transport retries 0. It is imported
+  lazily by ``build_gateway_client`` only in live mode, so mock mode never even
+  loads the HTTP client code.
+
+Failure classification lives on ``GatewayError`` so the attempt layer can
+decide retry / switch / fail closed without seeing any provider text.
 """
 
 from __future__ import annotations
@@ -21,11 +28,16 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, ClassVar, Final, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
 from meridian.config import Settings
 from meridian.context.prompts import ChatMessage, ParsedPrompt, parse_prompt
-from meridian.errors import ConfigurationError
+from meridian.errors import (
+    ConfigurationError,
+    MeridianError,
+    SchemaValidationFailedError,
+    TierExhaustedError,
+)
 from meridian.schemas.common import TierName
 from meridian.schemas.layers import (
     Layer1Output,
@@ -35,9 +47,23 @@ from meridian.schemas.layers import (
     RequirementStatusUpdate,
 )
 
-GatewayErrorKind = Literal["timeout", "transport", "http"]
+if TYPE_CHECKING:
+    import httpx
+
+# timeout:   no complete response within the clamped attempt timeout;
+# transport: connection refused/reset, protocol error (no usable response);
+# http:      the gateway answered with a non-2xx status;
+# malformed: a 2xx answer whose OpenAI-compatible envelope is unusable
+#            (not JSON, no choices, non-string content, oversized body).
+GatewayErrorKind = Literal["timeout", "transport", "http", "malformed"]
+GatewayFailureCode = Literal["tier_exhausted", "schema_validation_failed"]
+HTTP_REQUEST_TIMEOUT: Final = 408
 HTTP_TOO_MANY_REQUESTS: Final = 429
 HTTP_SERVER_ERROR_MIN: Final = 500
+# Statuses after which the backup alias may still work: each alias has its own
+# provider key / deployment in litellm.config.yaml, so an auth or "unknown
+# model" failure is tied to the alias [D]. Other 4xx fail the tier closed.
+ALIAS_SPECIFIC_STATUSES: Final = frozenset({401, 403, 404})
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +91,10 @@ class GatewayResponse:
     input_tokens: int | None = None
     output_tokens: int | None = None
     reported_cost_usd: Decimal | None = None
+    # Safe reason code when the gateway broke the single-retry-owner contract
+    # (hidden retry / fallback / different model group). The content is still
+    # usable, but the cost may cover more than one provider call => uncertain.
+    gateway_anomaly: str | None = None
 
 
 class GatewayError(Exception):
@@ -90,11 +120,34 @@ class GatewayError(Exception):
 
     @property
     def retryable(self) -> bool:
-        """Transport errors, timeouts, HTTP 429 and 5xx are retryable (spec 5.1)."""
+        """Transport errors, timeouts, HTTP 408/429 and 5xx are retryable (spec 5.1).
+
+        A malformed 2xx envelope is never retried at the provider (spec 5.1:
+        "Malformed JSON: no provider retry").
+        """
         if self.kind in ("timeout", "transport"):
             return True
+        if self.kind == "malformed":
+            return False
         status = self.http_status or 0
-        return status == HTTP_TOO_MANY_REQUESTS or status >= HTTP_SERVER_ERROR_MIN
+        return status in (HTTP_REQUEST_TIMEOUT, HTTP_TOO_MANY_REQUESTS) or (
+            status >= HTTP_SERVER_ERROR_MIN
+        )
+
+    @property
+    def failure_code(self) -> GatewayFailureCode:
+        """The client-facing error code when this failure ends the tier."""
+        return "schema_validation_failed" if self.kind == "malformed" else "tier_exhausted"
+
+    def to_meridian_error(self, failed_layer: str) -> MeridianError:
+        """Fail-closed MeridianError for a non-retryable failure (fixed, safe text)."""
+        if self.failure_code == "schema_validation_failed":
+            return SchemaValidationFailedError(
+                "The gateway returned an unusable response envelope.", failed_layer=failed_layer
+            )
+        return TierExhaustedError(
+            "The gateway rejected the request (non-retryable).", failed_layer=failed_layer
+        )
 
     @property
     def counts_for_breaker(self) -> bool:
@@ -113,6 +166,9 @@ class AsyncGatewayClient(abc.ABC):
     @abc.abstractmethod
     async def complete(self, request: GatewayRequest) -> GatewayResponse:
         """Send exactly one request. Raise ``GatewayError`` on failure."""
+
+    async def aclose(self) -> None:  # noqa: B027 - optional hook, default no-op
+        """Release network resources (no-op for clients that hold none)."""
 
 
 # --------------------------------------------------------------------------- mock
@@ -306,10 +362,25 @@ def _mock_l1(task: str, mode: str, fingerprint: str) -> Layer1Output:
     )
 
 
-def build_gateway_client(settings: Settings) -> AsyncGatewayClient:
-    """MockClient in mock mode. The live LiteLLM client is Gate 5 scope."""
+def build_gateway_client(
+    settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None
+) -> AsyncGatewayClient:
+    """MockClient in mock mode (zero network); LiteLLMClient in live mode.
+
+    ``transport`` (an ``httpx.AsyncBaseTransport``) is for tests only; it is
+    refused in mock mode so a mock run can never be handed a network path.
+    """
     if settings.mock_llm:
+        if transport is not None:
+            raise ConfigurationError("MOCK_LLM=true uses the MockClient; no transport allowed")
         return MockClient()
-    raise ConfigurationError(
-        "live gateway client (LiteLLM) is not implemented until Gate 5; set MOCK_LLM=true"
+    if settings.litellm_base_url is None or settings.litellm_master_key is None:
+        raise ConfigurationError("live mode requires LITELLM_BASE_URL and LITELLM_MASTER_KEY")
+    # Lazy: mock mode never imports the HTTP client module.
+    from meridian.execution.litellm_client import LiteLLMClient  # noqa: PLC0415
+
+    return LiteLLMClient(
+        base_url=settings.litellm_base_url,
+        api_key=settings.litellm_master_key,
+        transport=transport,
     )
