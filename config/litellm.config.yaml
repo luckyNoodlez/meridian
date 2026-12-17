@@ -1,0 +1,54 @@
+# Stateless LiteLLM proxy config (spec 8.3). Mounted read-only into the
+# litellm container only. Deliberately absent: database_url, max_budget,
+# virtual keys, fallbacks, caching.
+#
+# Verify on the pinned LiteLLM image before Gate 5 sign-off:
+#   [U01] `model: os.environ/...` interpolation (api_key form is documented).
+#         If rejected, render this file from a template at container boot
+#         without writing secrets to disk.
+#   [U05] exact flag that guarantees caching is disabled.
+model_list:
+  - model_name: l1-primary
+    litellm_params:
+      model: os.environ/L1_PRIMARY_MODEL
+      api_key: os.environ/L1_PRIMARY_API_KEY
+  - model_name: l1-backup
+    litellm_params:
+      model: os.environ/L1_BACKUP_MODEL
+      api_key: os.environ/L1_BACKUP_API_KEY
+  - model_name: l2-primary
+    litellm_params:
+      model: os.environ/L2_PRIMARY_MODEL
+      api_key: os.environ/L2_PRIMARY_API_KEY
+  - model_name: l2-backup
+    litellm_params:
+      model: os.environ/L2_BACKUP_MODEL
+      api_key: os.environ/L2_BACKUP_API_KEY
+  - model_name: l3-primary
+    litellm_params:
+      model: os.environ/L3_PRIMARY_MODEL
+      api_key: os.environ/L3_PRIMARY_API_KEY
+  - model_name: l3-backup
+    litellm_params:
+      model: os.environ/L3_BACKUP_MODEL
+      api_key: os.environ/L3_BACKUP_API_KEY
+  - model_name: l4-primary
+    litellm_params:
+      model: os.environ/L4_PRIMARY_MODEL
+      api_key: os.environ/L4_PRIMARY_API_KEY
+  - model_name: l4-backup
+    litellm_params:
+      model: os.environ/L4_BACKUP_MODEL
+      api_key: os.environ/L4_BACKUP_API_KEY
+
+router_settings:
+  num_retries: 0                 # App is the single retry owner (no fallbacks list)
+  enable_pre_call_checks: true   # Pre-call context-window check
+
+litellm_settings:
+  cache: false                   # [U05]
+  drop_params: false
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  allowed_routes: ["/chat/completions"]   # Health endpoints remain reachable [V U10]
