@@ -170,6 +170,10 @@ class AsyncGatewayClient(abc.ABC):
     async def aclose(self) -> None:  # noqa: B027 - optional hook, default no-op
         """Release network resources (no-op for clients that hold none)."""
 
+    async def check_health(self, *, timeout_s: float) -> bool:
+        """Readiness probe that never calls a paid model. Default: always ready."""
+        return True
+
 
 # --------------------------------------------------------------------------- mock
 @dataclass(frozen=True, slots=True)

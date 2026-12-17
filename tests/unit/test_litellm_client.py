@@ -702,11 +702,37 @@ class TestWithAttemptRunner:
         assert h.reservation_states() == ["reconciled"]
 
     def test_reported_cost_used_without_pricing(self, models: ModelsConfig) -> None:
-        reply = ok(L1_JSON, usage={}, headers={"x-litellm-response-cost": "0.0042"})
-        h = AttemptHarness(models, FakeGateway(reply), pricing=synthetic_pricing())
+        usage = {"prompt_tokens": 120, "completion_tokens": 30}
+        reply = ok(L1_JSON, usage=usage, headers={"x-litellm-response-cost": "0.0042"})
+        pricing = synthetic_pricing(unpriced=("l1-primary",))
+        h = AttemptHarness(models, FakeGateway(reply), pricing=pricing)
         h.call()
         assert h.records[0].cost_source == "provider_reported"
         assert h.records[0].computed_cost_usd == Decimal("0.0042")
+
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            {},
+            # [V Gate 6] LiteLLM v1.108.32 fabricates zero usage when the provider
+            # sends none; the cost header it derives from that is $0 and untrusted.
+            {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            {"prompt_tokens": 120, "completion_tokens": 0},
+        ],
+    )
+    def test_cost_header_without_real_usage_is_uncertain(
+        self, models: ModelsConfig, usage: dict[str, int]
+    ) -> None:
+        reply = ok(L1_JSON, usage=usage, headers={"x-litellm-response-cost": "0"})
+        h = AttemptHarness(models, FakeGateway(reply), pricing=synthetic_pricing())
+        h.call()
+        assert h.records[0].cost_source == "uncertain"
+        assert h.records[0].computed_cost_usd is None  # never $0
+        assert (h.records[0].actual_input_tokens, h.records[0].actual_output_tokens) == (
+            None,
+            None,
+        )
+        assert h.reservation_states() == ["uncertain"]
 
     def test_missing_usage_and_cost_is_uncertain(self, models: ModelsConfig) -> None:
         h = AttemptHarness(models, FakeGateway(ok(L1_JSON, usage={})), pricing=synthetic_pricing())

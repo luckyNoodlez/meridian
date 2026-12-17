@@ -49,8 +49,16 @@ the alias is ``is_free``); the ``x-litellm-response-cost`` header becomes
 ``x-litellm-attempted-fallbacks`` and ``x-litellm-model-group`` are checked
 against the no-hidden-retry contract; a violation is reported as
 ``gateway_anomaly`` (cost then settles uncertain). Header names follow the
-LiteLLM proxy "Response Headers" docs (retrieved 2026-12-17); confirm them on
-the pinned image [U].
+LiteLLM proxy "Response Headers" docs (retrieved 2026-12-17).
+
+[V Gate 6] Observed on the pinned image (LiteLLM v1.108.32, smoke run against a
+stub provider): success responses carry ``x-litellm-attempted-retries: 0``,
+``x-litellm-attempted-fallbacks: 0`` and ``x-litellm-model-group: <alias>``;
+usage fields (incl. reasoning / cached details) pass through unchanged; when
+the provider omits usage the proxy returns a FABRICATED all-zero usage object.
+So zero prompt tokens (or zero completion tokens with non-empty content) are
+treated as missing usage, and the cost header (derived from that usage) is only
+trusted together with real counts: such attempts settle ``uncertain``.
 """
 
 from __future__ import annotations
@@ -90,6 +98,8 @@ MAX_RESPONSE_BYTES: Final = 4 * 1024 * 1024  # largest tier output is 4096 token
 MAX_RETRY_AFTER_S: Final = 86_400.0
 MAX_TOKEN_COUNT: Final = 1_000_000_000
 DEFAULT_MAX_CONNECTIONS: Final = 32
+LIVELINESS_PATH: Final = "/health/liveliness"
+HTTP_OK: Final = 200
 
 HEADER_RETRY_AFTER: Final = "retry-after"
 HEADER_RESPONSE_COST: Final = "x-litellm-response-cost"
@@ -216,11 +226,19 @@ def _parse_envelope(raw: bytes) -> _Envelope | None:
         return None
     usage = data.get("usage")
     usage_map = usage if isinstance(usage, dict) else {}
+    input_tokens = _token_count(usage_map.get("prompt_tokens"))
+    output_tokens = _token_count(usage_map.get("completion_tokens"))
+    if not input_tokens or (output_tokens == 0 and content):
+        # [V Gate 6, LiteLLM v1.108.32] When the provider omits usage, the proxy
+        # returns a FABRICATED {"prompt_tokens": 0, "completion_tokens": 0}.
+        # A real call always has >= 1 prompt token, and non-empty content has
+        # >= 1 completion token: zero counts mean "unknown", never "$0".
+        input_tokens = output_tokens = None
     return _Envelope(
         content=content,
         actual_model=_safe_model(data.get("model")),
-        input_tokens=_token_count(usage_map.get("prompt_tokens")),
-        output_tokens=_token_count(usage_map.get("completion_tokens")),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
     )
 
 
@@ -282,6 +300,20 @@ class LiteLLMClient(AsyncGatewayClient):
 
     def __repr__(self) -> str:  # endpoint only: never the key
         return f"LiteLLMClient(endpoint={self._endpoint!r})"
+
+    async def check_health(self, *, timeout_s: float) -> bool:
+        """GET ``/health/liveliness`` on the proxy: process liveness only.
+
+        Never ``/health``, which probes every configured (paid) model. No auth
+        header is sent (the liveliness route needs none [V U10]). Never raises.
+        """
+        url = self._endpoint.removesuffix(CHAT_COMPLETIONS_PATH) + LIVELINESS_PATH
+        try:
+            async with asyncio.timeout(timeout_s):
+                response = await self._http.get(url, timeout=timeout_s)
+        except (TimeoutError, httpx.HTTPError):
+            return False
+        return response.status_code == HTTP_OK
 
     @property
     def endpoint(self) -> str:
@@ -360,7 +392,13 @@ class LiteLLMClient(AsyncGatewayClient):
                 http_status=status,
                 input_tokens=envelope.input_tokens,
                 output_tokens=envelope.output_tokens,
-                reported_cost_usd=parse_cost_header(response.headers.get(HEADER_RESPONSE_COST)),
+                # The proxy computes this header from the usage it returns, so it
+                # is only trusted alongside real (non-zero) usage counts.
+                reported_cost_usd=(
+                    parse_cost_header(response.headers.get(HEADER_RESPONSE_COST))
+                    if envelope.input_tokens is not None
+                    else None
+                ),
                 gateway_anomaly=_gateway_anomaly(response.headers, request.alias),
             )
 

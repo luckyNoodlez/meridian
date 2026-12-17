@@ -1,0 +1,8 @@
+# Build context for docker/Dockerfile.api: only what the image needs.
+*
+!pyproject.toml
+!uv.lock
+!src/
+!config/
+**/__pycache__
+**/*.py[cod]

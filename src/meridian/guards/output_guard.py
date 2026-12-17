@@ -35,7 +35,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 from pydantic import ValidationError
 
@@ -55,6 +55,9 @@ from meridian.guards.detectors import (
 from meridian.guards.findings import GuardFinding, Severity, split_by_severity
 from meridian.schemas.layers import ContextLedger, Layer4Output
 
+if TYPE_CHECKING:
+    from meridian.config import PolicyConfig
+
 OutputTarget = Literal["layer4", "layer1_draft", "clarifying_question"]
 GuardOutcome = Literal["pass", "pass_with_warnings", "fail"]
 
@@ -64,11 +67,21 @@ _MUST_COVER_PRIORITIES: Final = frozenset({"critical", "high"})
 
 @dataclass(frozen=True, slots=True)
 class OutputLimits:
-    """[A] Starter limits; not yet in policy.yaml. Tune with real outputs."""
+    """Output size limits. Runtime values come from ``policy.yaml`` ``output_limits``
+    (``OutputLimits.from_policy``); these defaults only serve direct construction."""
 
     max_output_chars: int = 100_000
     max_output_bytes: int = 400_000
     max_clarifying_question_chars: int = 2_000
+
+    @classmethod
+    def from_policy(cls, policy: PolicyConfig) -> OutputLimits:
+        limits = policy.output_limits
+        return cls(
+            max_output_chars=limits.max_output_chars,
+            max_output_bytes=limits.max_output_bytes,
+            max_clarifying_question_chars=limits.max_clarifying_question_chars,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +130,12 @@ class OutputGuard:
         self._known_secrets = tuple(
             v for v in set(known_secret_values) if len(v) >= MIN_KNOWN_SECRET_LEN
         )
+
+    @classmethod
+    def from_policy(
+        cls, policy: PolicyConfig, *, known_secret_values: Iterable[str] = ()
+    ) -> OutputGuard:
+        return cls(limits=OutputLimits.from_policy(policy), known_secret_values=known_secret_values)
 
     # ------------------------------------------------------------------ targets
     def check_layer4(

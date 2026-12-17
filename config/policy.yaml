@@ -34,6 +34,11 @@ limits:
   max_metadata_value_chars: 256
   max_run_budget_cap_usd: "10.00"
 
+output_limits:                    # Output Guard (blocking when exceeded) [A] tune with real outputs
+  max_output_chars: 100000
+  max_output_bytes: 400000
+  max_clarifying_question_chars: 2000
+
 forbidden_metadata_keys:
   - allow_categories
   - bypass_guard
@@ -45,6 +50,10 @@ concurrency:                      # [D] process-local only (no Redis in v1.0)
   max_inflight_runs: 8            # [A] asyncio.Semaphore size, tune after benchmarks
   per_caller_tokens_per_minute: 30  # [A] coarse token bucket refill
   per_caller_burst: 10            # [A]
+
+api:                              # HTTP service (Gate 6)
+  readiness_timeout_s: 2.0        # per dependency probe in GET /health/ready
+  saturated_retry_after_s: 2      # Retry-After on 429 when all in-flight slots are busy
 
 guardrails:
   required: false                 # if true and Guardrails unavailable -> fail closed

@@ -35,6 +35,7 @@ from meridian.budgets.reservations import (
     ReservationNotFoundError,
     ReservationRecord,
     ReservationStateError,
+    RunCostSnapshot,
     budget_exceeded,
     reaper_target,
     transition_delta,
@@ -153,6 +154,27 @@ class InMemoryLedger:
         async with self._lock:
             run = self._runs.get(run_id)
             return None if run is None else (run.counters, run.budget_overrun)
+
+    async def run_cost(self, run_id: str) -> RunCostSnapshot | None:
+        async with self._lock:
+            run = self._runs.get(run_id)
+            if run is None:
+                return None
+            estimated = sum(
+                (
+                    r.estimate_usd
+                    for r in self._reservations.values()
+                    if r.run_id == run_id and r.status != "released_unexecuted"
+                ),
+                _ZERO,
+            )
+            return RunCostSnapshot(
+                reserved_usd=run.counters.reserved_usd,
+                settled_usd=run.counters.settled_usd,
+                uncertain_usd=run.counters.uncertain_usd,
+                estimated_usd=estimated,
+                budget_overrun=run.budget_overrun,
+            )
 
     # -------------------------------------------------------------- reserve
     async def reserve(

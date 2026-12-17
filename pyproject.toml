@@ -1,8 +1,8 @@
 [project]
 name = "meridian-pipeline"
 version = "0.1.0"
-description = "MERIDIAN v1.0: reliability-first 4-tier LLM pipeline (Local Mock MVP + Postgres ledger + live LiteLLM client, Gates 1-5)"
-readme = { text = "MERIDIAN v1.0 4-tier pipeline. Maturity: Local Mock MVP + Postgres ledger + live LiteLLM client (Gates 1-5 of 8).", content-type = "text/plain" }
+description = "MERIDIAN v1.0: reliability-first 4-tier LLM pipeline (Local Mock MVP + Postgres ledger + live LiteLLM client + HTTP API / Docker, Gates 1-6)"
+readme = { text = "MERIDIAN v1.0 4-tier pipeline. Maturity: Local Mock MVP + Postgres ledger + live LiteLLM client + HTTP API / Docker (Gates 1-6 of 8).", content-type = "text/plain" }
 requires-python = ">=3.12,<3.14"
 license = { text = "Proprietary" }
 # Core runtime. Lower bounds follow the Layer 4 spec section 1.3; exact versions
@@ -73,6 +73,8 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "PLR2004", "S105", "S106"]
 "src/meridian/cli.py" = ["T201"]  # CLI writes to stdout/stderr by design
+# Operator smoke scripts (Gate 6): print reports, compare literal HTTP statuses.
+"scripts/**" = ["T201", "PLR2004", "S101"]
 # SQL text is assembled only from module-level constants (column lists); every
 # value is a bound %s parameter. No caller-supplied text ever reaches SQL.
 "src/meridian/persistence/postgres_store.py" = ["S608"]
@@ -98,6 +100,10 @@ markers = [
     "postgres: needs a real PostgreSQL 16 (DATABASE_URL); skipped automatically without one",
 ]
 xfail_strict = true
+filterwarnings = [
+    # Starlette 1.x nudges TestClient users towards httpx2; httpx is what we ship.
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
 
 [tool.coverage.run]
 branch = true

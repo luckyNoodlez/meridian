@@ -1,0 +1,60 @@
+# MERIDIAN api image (spec 8.4). Multi-stage, non-root UID 10001, read-only
+# friendly, no secrets in build args or layers. Only the locked runtime
+# dependencies are installed (no dev group, no [optimize]/[guardrails]/[otel]).
+#
+# Build (from the repo root):
+#   docker build -f docker/Dockerfile.api -t meridian-api:gate6 .
+# Behind a TLS-intercepting proxy, pass its CA as a BuildKit secret (never a
+# build arg; secrets are not stored in any layer):
+#   docker build --secret id=build_ca,src=/path/to/ca.pem ...
+#
+# Base image pinned by tag AND digest (multi-arch index digest, verified
+# 2026-12-17 against registry-1.docker.io: python:3.13.18-slim-trixie ==
+# python:3.13-slim == sha256:168d3a5d...).
+ARG PYTHON_IMAGE=python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+
+# --------------------------------------------------------------------------- builder
+FROM ${PYTHON_IMAGE} AS builder
+ENV PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+WORKDIR /app
+# uv pinned to the version that produced uv.lock.
+RUN --mount=type=secret,id=build_ca \
+    if [ -s /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    pip install "uv==0.11.32"
+COPY pyproject.toml uv.lock ./
+# Dependencies first (cached layer), then the project itself, both --locked.
+RUN --mount=type=secret,id=build_ca \
+    if [ -s /run/secrets/build_ca ]; then export SSL_CERT_FILE=/run/secrets/build_ca; fi; \
+    uv sync --locked --no-dev --no-install-project --no-editable
+COPY src ./src
+RUN --mount=type=secret,id=build_ca \
+    if [ -s /run/secrets/build_ca ]; then export SSL_CERT_FILE=/run/secrets/build_ca; fi; \
+    uv sync --locked --no-dev --no-editable
+
+# --------------------------------------------------------------------------- runtime
+FROM ${PYTHON_IMAGE} AS runtime
+RUN groupadd --system --gid 10001 meridian \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
+    --shell /usr/sbin/nologin meridian
+# Root-owned, read-only for the runtime user: code and config cannot be modified.
+COPY --from=builder /app/.venv /app/.venv
+COPY config /app/config
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    MERIDIAN_CONFIG_DIR=/app/config \
+    MOCK_LLM=true \
+    GUARDRAILS_ENABLED=false
+WORKDIR /app
+USER 10001:10001
+EXPOSE 8000
+# Graceful shutdown longer than the full-run deadline (360 s) so in-flight runs
+# finish; compose sets stop_grace_period above this.
+CMD ["uvicorn", "meridian.api.app:create_app", "--factory", \
+     "--host", "0.0.0.0", "--port", "8000", \
+     "--timeout-graceful-shutdown", "380", "--no-server-header", "--no-access-log"]

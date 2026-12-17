@@ -299,6 +299,29 @@ class ConcurrencyPolicy(StrictBaseModel):
     per_caller_burst: int = Field(ge=1)
 
 
+class OutputLimitsPolicy(StrictBaseModel):
+    """Output Guard size limits (Gate 6: moved from code constants into policy.yaml)."""
+
+    max_output_chars: int = Field(gt=0, le=1_000_000)
+    max_output_bytes: int = Field(gt=0, le=4_000_000)
+    max_clarifying_question_chars: int = Field(gt=0, le=20_000)
+
+    @model_validator(mode="after")
+    def _bytes_cover_chars(self) -> Self:
+        if self.max_output_bytes < self.max_output_chars:
+            raise ValueError("max_output_bytes must be >= max_output_chars")
+        return self
+
+
+class ApiPolicy(StrictBaseModel):
+    """HTTP service knobs (Gate 6). Process-local; no Redis in v1.0."""
+
+    # Readiness probe budget for each dependency check (DB ping, gateway liveliness).
+    readiness_timeout_s: Annotated[float, Field(gt=0, le=10)]
+    # Retry-After (seconds) sent with 429 when every in-flight run slot is taken.
+    saturated_retry_after_s: int = Field(ge=1, le=60)
+
+
 class GuardrailsPolicy(StrictBaseModel):
     required: bool
 
@@ -318,8 +341,10 @@ class PolicyConfig(StrictBaseModel):
     version: Literal[1]
     auto_skip: AutoSkipPolicy
     limits: LimitsPolicy
+    output_limits: OutputLimitsPolicy
     forbidden_metadata_keys: list[str]
     concurrency: ConcurrencyPolicy
+    api: ApiPolicy
     guardrails: GuardrailsPolicy
     retention: RetentionPolicy
     budgets: BudgetPolicy
@@ -467,6 +492,10 @@ def load_config(
     caller_keys: tuple[CallerKeyEntry, ...] = ()
     if not settings.mock_llm:
         caller_keys = parse_caller_key_hashes(_validate_live(settings, pricing, models))
+    elif settings.caller_key_hashes is not None:
+        # Mock mode needs no callers (CLI), but the HTTP API always authenticates:
+        # when hashes are configured they are parsed with the same strict rules.
+        caller_keys = parse_caller_key_hashes(settings.caller_key_hashes.get_secret_value())
 
     return AppConfig(
         settings=settings,
