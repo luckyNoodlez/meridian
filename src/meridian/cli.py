@@ -1,8 +1,9 @@
 """``meridian`` command-line interface (stdlib argparse, zero network at import).
 
-Gate 1 scope: argument parsing, request validation and configuration checks.
-Commands whose engines arrive in later gates exit with code 3 and say which
-gate provides them, instead of pretending to work.
+Gate 3 scope: ``run`` executes the pipeline in mock mode (MOCK_LLM=true, zero
+network, MockClient); live mode exits with a config error until the gateway
+client lands in Gate 5. Commands whose engines arrive in later gates exit with
+code 3 and say which gate provides them, instead of pretending to work.
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ EXIT_USAGE: Final = 2
 EXIT_NOT_IMPLEMENTED: Final = 3
 EXIT_CONFIG: Final = 4
 EXIT_INVALID_REQUEST: Final = 5
+EXIT_RUN_FAILED: Final = 6
+_SUCCESS_STATUSES: Final = frozenset({"ok", "ok_with_warnings", "clarification_required"})
 
 _NOT_YET: Final = {
-    "run": "Gate 3 (pipeline runner, mock) / Gate 5 (live gateway)",
     "migrate": "Gate 4 (Postgres migrations)",
     "reap-reservations": "Gate 4 (budget ledger reaper)",
     "eval": "Gate 8 (strategy evaluation harness)",
@@ -47,12 +49,12 @@ def _decimal_arg(value: str) -> Decimal:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meridian",
-        description="MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 1 foundation).",
+        description="MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 3 local mock).",
     )
     parser.add_argument("--version", action="version", version=f"meridian {__version__}")
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
-    run = sub.add_parser("run", help="Run the pipeline on one task (engine: Gate 3).")
+    run = sub.add_parser("run", help="Run the pipeline on one task (mock mode until Gate 5).")
     run.add_argument("--mode", choices=("full", "auto", "clarify"), default="full")
     run.add_argument("--task", required=True, help="Task text (never logged; only its hash).")
     run.add_argument(
@@ -97,6 +99,13 @@ def _cmd_check_config() -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    # Imported lazily so `--help` never touches settings, config files or asyncio.
+    import asyncio  # noqa: PLC0415
+
+    from meridian.config import load_config  # noqa: PLC0415
+    from meridian.execution.client import build_gateway_client  # noqa: PLC0415
+    from meridian.pipeline.runner import PipelineRunner  # noqa: PLC0415
+
     try:
         request = PipelineRequest(
             task=args.task,
@@ -109,12 +118,20 @@ def _cmd_run(args: argparse.Namespace) -> int:
         fields = sorted({".".join(str(p) for p in e["loc"]) or "<request>" for e in exc.errors()})
         print(f"invalid request: {', '.join(fields)}", file=sys.stderr)
         return EXIT_INVALID_REQUEST
+    try:
+        cfg = load_config()
+        runner = PipelineRunner(cfg, client=build_gateway_client(cfg.settings))
+    except ConfigurationError as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
     print(
         f"request valid: mode={request.mode} task_chars={len(request.task)} "
-        f"task_sha256={sha256_hex(request.task)[:12]}..."
+        f"task_sha256={sha256_hex(request.task)[:12]}...",
+        file=sys.stderr,
     )
-    print(f"`meridian run` is not implemented yet: arrives in {_NOT_YET['run']}.", file=sys.stderr)
-    return EXIT_NOT_IMPLEMENTED
+    response = asyncio.run(runner.run(request))
+    print(response.model_dump_json(indent=2))
+    return EXIT_OK if response.status in _SUCCESS_STATUSES else EXIT_RUN_FAILED
 
 
 def main(argv: Sequence[str] | None = None) -> int:
