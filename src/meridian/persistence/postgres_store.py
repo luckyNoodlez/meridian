@@ -38,7 +38,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Final, Literal
 
@@ -48,7 +48,12 @@ from psycopg import errors as pg_errors
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 
-from meridian.budgets.estimates import estimate_attempt_usd, pricing_for
+from meridian.budgets.estimates import (
+    MAX_LEDGER_USD,
+    estimate_attempt_usd,
+    pricing_for,
+    quantize_usd,
+)
 from meridian.budgets.ledger import CallerCapLookup, log_overrun
 from meridian.budgets.reservations import (
     DEFAULT_RESERVATION_TTL_S,
@@ -60,6 +65,7 @@ from meridian.budgets.reservations import (
     ReservationNotFoundError,
     ReservationRecord,
     ReservationStateError,
+    RunCostSnapshot,
     budget_exceeded,
     check_transition,
     reaper_target,
@@ -781,6 +787,112 @@ class PostgresLedger:
             )
         return None if row is None else (_counters(row), bool(row[4]))
 
+    async def run_cost(self, run_id: str) -> RunCostSnapshot | None:
+        """The run's authoritative ledger totals (one read-only statement)."""
+        async with self._db.connection(
+            failure=PersistenceFailedError, operation="run_cost"
+        ) as conn:
+            row = await _fetchone(
+                conn,
+                "SELECT r.reserved_usd, r.settled_usd, r.uncertain_usd, r.budget_overrun,"
+                " COALESCE((SELECT sum(b.estimate_usd) FROM budget_reservations b"
+                "  WHERE b.run_id = r.run_id AND b.status <> 'released_unexecuted'), 0)"
+                " FROM runs r WHERE r.run_id = %s",
+                (run_id,),
+            )
+        if row is None:
+            return None
+        return RunCostSnapshot(
+            reserved_usd=row[0],
+            settled_usd=row[1],
+            uncertain_usd=row[2],
+            budget_overrun=bool(row[3]),
+            estimated_usd=row[4],
+        )
+
+
+# --------------------------------------------------------------------------- operator views
+@dataclass(frozen=True, slots=True)
+class UncertainReservation:
+    """Operator listing row: identifiers and amounts only (no prompt data)."""
+
+    reservation_id: str
+    run_id: str
+    caller_id: str
+    budget_date: date
+    tier: str
+    alias: str
+    estimate_usd: Decimal
+    reason: str | None
+    updated_at: datetime
+
+
+async def list_uncertain_reservations(
+    db: PostgresDatabase, *, limit: int = 100
+) -> list[UncertainReservation]:
+    """Oldest-first ``uncertain`` reservations awaiting an operator invoice check."""
+    if limit < 1:
+        raise InternalError("limit must be >= 1")
+    async with db.connection(operation="list_uncertain") as conn:
+        rows = await _fetchall(
+            conn,
+            "SELECT reservation_id, run_id, caller_id, budget_date, tier, alias, estimate_usd,"
+            " reason, updated_at FROM budget_reservations WHERE status = 'uncertain'"
+            " ORDER BY updated_at, reservation_id LIMIT %s",
+            (limit,),
+        )
+    return [UncertainReservation(*row) for row in rows]
+
+
+async def fetch_reservation(db: PostgresDatabase, reservation_id: str) -> ReservationRecord | None:
+    async with db.connection(operation="get_reservation") as conn:
+        row = await _fetchone(
+            conn,
+            f"SELECT {_RESERVATION_COLS} FROM budget_reservations WHERE reservation_id = %s",
+            (reservation_id,),
+        )
+    return None if row is None else _reservation(row)
+
+
+async def resolve_uncertain_reservation(
+    db: PostgresDatabase, reservation_id: str, *, actual_usd: Decimal, reason: str
+) -> ReservationRecord:
+    """Operator-only settlement: ``uncertain`` -> ``reconciled`` at ``actual_usd``.
+
+    The estimate leaves ``uncertain_usd`` and ``actual_usd`` is added to
+    ``settled_usd`` on the daily, caller and run rows, in the canonical lock
+    order, with one ``budget_ledger_events`` row (actor ``operator``). Any other
+    current status raises ``ReservationStateError``; nothing is changed.
+    """
+    if not isinstance(actual_usd, Decimal) or not actual_usd.is_finite() or actual_usd < 0:
+        raise InternalError("actual_usd must be a non-negative Decimal")
+    if actual_usd > MAX_LEDGER_USD or actual_usd != quantize_usd(actual_usd):
+        raise InternalError("actual_usd must fit NUMERIC(12, 8)")
+    await _settle(
+        db,
+        reservation_id,
+        "reconciled",
+        actor="operator",
+        actual=actual_usd,
+        reason=reason,
+        require_from=frozenset({"uncertain"}),
+    )
+    record = await fetch_reservation(db, reservation_id)
+    if record is None:  # pragma: no cover - the row was just settled
+        raise ReservationNotFoundError()
+    return record
+
+
+async def ping(db: PostgresDatabase, *, timeout_s: float) -> bool:
+    """Readiness probe: ``SELECT 1`` within ``timeout_s``. Never raises."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            async with db.connection(operation="ping") as conn:
+                row = await _fetchone(conn, "SELECT 1", ())
+    except (TimeoutError, MeridianError):
+        return False
+    return row is not None and row[0] == 1
+
 
 # --------------------------------------------------------------------------- run store
 _RUN_COLS: Final = (
@@ -1139,7 +1251,12 @@ __all__ = [
     "PostgresDatabase",
     "PostgresLedger",
     "PostgresRunStore",
+    "UncertainReservation",
     "count_stale_reservations",
+    "fetch_reservation",
+    "list_uncertain_reservations",
+    "ping",
     "reap_stale_reservations",
+    "resolve_uncertain_reservation",
     "run_async",
 ]

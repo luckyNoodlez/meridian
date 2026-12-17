@@ -29,7 +29,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Final, Literal
+from typing import Final, Literal, Protocol, runtime_checkable
 
 from meridian.errors import BudgetExceededError, InternalError
 from meridian.schemas.common import ReservationStatus
@@ -168,6 +168,28 @@ class ReservationRecord:
     reason: str | None
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RunCostSnapshot:
+    """A run's ledger totals, read back for ``CostSummary`` (Gate 6).
+
+    ``estimated_usd`` is the sum of the worst-case estimates of every reservation
+    that was dispatched (everything except ``released_unexecuted``).
+    """
+
+    reserved_usd: Decimal
+    settled_usd: Decimal
+    uncertain_usd: Decimal
+    estimated_usd: Decimal
+    budget_overrun: bool
+
+
+@runtime_checkable
+class RunCostReader(Protocol):
+    """Ledgers that can report a run's authoritative totals."""
+
+    async def run_cost(self, run_id: str) -> RunCostSnapshot | None: ...
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,0 +1,149 @@
+# MERIDIAN v1.0 live stack (spec 8.4): api + stateless LiteLLM + PostgreSQL 16.
+#
+#   cp .env.example .env    # fill POSTGRES_PASSWORD, LITELLM_MASTER_KEY,
+#                           # MERIDIAN_CALLER_KEY_HASHES and the L*_ provider vars
+#   docker compose -f docker/compose.yaml --env-file .env config --quiet
+#   docker compose -f docker/compose.yaml --env-file .env up -d --build
+#
+# Live mode refuses to start while any alias in config/pricing.yaml is unpriced
+# (and not is_free) [U31]: fill real prices with source_url + effective_date first.
+#
+# Topology (3 networks):
+#   edge_net          api only: the published port (127.0.0.1:8000).
+#   backend_internal  internal: true (no route out): api <-> postgres, api <-> litellm.
+#   provider_egress   litellm only: the ONLY network that reaches model providers.
+# Zero host ports on postgres and litellm. Provider API keys exist only in the
+# litellm container; the api gets LITELLM_MASTER_KEY, the DB DSN and caller-key
+# hashes, nothing else. [D] edge_net is a normal bridge (published ports need
+# one), so the api container itself is not egress-blocked by Docker; it never
+# opens provider connections (LITELLM_BASE_URL is the only upstream it calls).
+#
+# Images are pinned by tag AND digest (verified 2026-12-17):
+#   postgres:16.16-alpine  == postgres:16-alpine  sha256:32d89e53...
+#   ghcr.io/berriai/litellm:v1.108.32 (LTS line; same digest as
+#   docker.io/litellm/litellm:v1.108.32)  sha256:82cf850e...
+name: meridian
+
+networks:
+  edge_net:
+    driver: bridge
+  backend_internal:
+    driver: bridge
+    internal: true
+  provider_egress:
+    driver: bridge
+
+volumes:
+  pgdata:
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+
+services:
+  postgres:
+    image: postgres:16.16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      POSTGRES_DB: meridian
+      POSTGRES_USER: meridian
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend_internal]
+    # Zero host ports published.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U meridian -d meridian"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  litellm:
+    image: ghcr.io/berriai/litellm:v1.108.32@sha256:82cf850efed986f1ccef9a0b1d4c05b142636a33c13fca14e740fe7d0e1ce735
+    restart: unless-stopped
+    <<: *hardening
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?required}
+      L1_PRIMARY_MODEL: ${L1_PRIMARY_MODEL:-}
+      L1_PRIMARY_API_KEY: ${L1_PRIMARY_API_KEY:-}
+      L1_BACKUP_MODEL: ${L1_BACKUP_MODEL:-}
+      L1_BACKUP_API_KEY: ${L1_BACKUP_API_KEY:-}
+      L2_PRIMARY_MODEL: ${L2_PRIMARY_MODEL:-}
+      L2_PRIMARY_API_KEY: ${L2_PRIMARY_API_KEY:-}
+      L2_BACKUP_MODEL: ${L2_BACKUP_MODEL:-}
+      L2_BACKUP_API_KEY: ${L2_BACKUP_API_KEY:-}
+      L3_PRIMARY_MODEL: ${L3_PRIMARY_MODEL:-}
+      L3_PRIMARY_API_KEY: ${L3_PRIMARY_API_KEY:-}
+      L3_BACKUP_MODEL: ${L3_BACKUP_MODEL:-}
+      L3_BACKUP_API_KEY: ${L3_BACKUP_API_KEY:-}
+      L4_PRIMARY_MODEL: ${L4_PRIMARY_MODEL:-}
+      L4_PRIMARY_API_KEY: ${L4_PRIMARY_API_KEY:-}
+      L4_BACKUP_MODEL: ${L4_BACKUP_MODEL:-}
+      L4_BACKUP_API_KEY: ${L4_BACKUP_API_KEY:-}
+    volumes:
+      - ../config/litellm.config.yaml:/app/config.yaml:ro
+    networks: [backend_internal, provider_egress]
+    # Zero host ports published. Liveliness only: /health probes every paid model.
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=2)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  migrate:
+    image: meridian-api:gate6
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    restart: "no"
+    <<: *hardening
+    user: "10001:10001"
+    read_only: true
+    command: ["meridian", "migrate"]
+    environment:
+      MOCK_LLM: "false"
+      DATABASE_URL: postgresql://meridian:${POSTGRES_PASSWORD:?required}@postgres:5432/meridian
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [backend_internal]
+
+  api:
+    image: meridian-api:gate6
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    restart: unless-stopped
+    <<: *hardening
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp"]
+    ports:
+      - "127.0.0.1:8000:8000"  # put behind a TLS reverse proxy (client_max_body_size 256k)
+    environment:
+      MOCK_LLM: "false"
+      GUARDRAILS_ENABLED: "false"
+      DATABASE_URL: postgresql://meridian:${POSTGRES_PASSWORD:?required}@postgres:5432/meridian
+      LITELLM_BASE_URL: http://litellm:4000
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?required}
+      MERIDIAN_CALLER_KEY_HASHES: ${MERIDIAN_CALLER_KEY_HASHES:?required}
+      MERIDIAN_LOG_LEVEL: ${MERIDIAN_LOG_LEVEL:-INFO}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      litellm:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks: [edge_net, backend_internal]  # zero provider API keys in this container
+    # Longer than uvicorn --timeout-graceful-shutdown (380 s) > full deadline (360 s).
+    stop_grace_period: 400s
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s

@@ -41,13 +41,15 @@ from meridian.errors import (
 )
 from meridian.execution.client import MockReply
 from meridian.execution.idempotency import (
+    DEFAULT_IDEMPOTENCY_LEASE_S,
     IdempotencyClaim,
     canonical_json,
     request_hash,
     validate_idempotency_key,
 )
 from meridian.persistence.migrate import BOOTSTRAP_SQL, load_migrations
-from meridian.persistence.mock_store import MockStore, RunRecord
+from meridian.persistence.mock_store import MockStore
+from meridian.persistence.ports import IdempotencyOutcome, IdempotencyResult
 from meridian.persistence.postgres_store import PostgresDatabase, run_async
 from meridian.schemas.common import RequestMode, ReservationStatus
 from meridian.schemas.requests import PipelineRequest
@@ -261,7 +263,7 @@ class LedgerLinkedStore(MockStore):
         super().__init__()
         self.ledger = ledger
 
-    async def create_run(
+    async def start_run(
         self,
         *,
         run_id: str,
@@ -271,8 +273,10 @@ class LedgerLinkedStore(MockStore):
         task_sha256: str,
         pricing_version: str,
         retention_days: int,
-    ) -> RunRecord:
-        record = await super().create_run(
+        claim: IdempotencyClaim | None = None,
+        lease_s: float = DEFAULT_IDEMPOTENCY_LEASE_S,
+    ) -> IdempotencyResult:
+        result = await super().start_run(
             run_id=run_id,
             caller_id=caller_id,
             mode=mode,
@@ -280,11 +284,16 @@ class LedgerLinkedStore(MockStore):
             task_sha256=task_sha256,
             pricing_version=pricing_version,
             retention_days=retention_days,
+            claim=claim,
+            lease_s=lease_s,
         )
-        await self.ledger.open_run(
-            run_id=run_id, caller_id=caller_id, cap_usd=cap_usd, budget_date=record.budget_date
-        )
-        return record
+        if result.outcome is IdempotencyOutcome.NEW:
+            record = await self.get_run(run_id)
+            assert record is not None
+            await self.ledger.open_run(
+                run_id=run_id, caller_id=caller_id, cap_usd=cap_usd, budget_date=record.budget_date
+            )
+        return result
 
 
 def _ledger(global_cap: Decimal = GLOBAL_CAP) -> InMemoryLedger:

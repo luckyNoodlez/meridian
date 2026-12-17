@@ -1,0 +1,43 @@
+# MERIDIAN zero-network mock stack (spec 8.2 / 8.4): the api alone, MOCK_LLM=true.
+# No postgres, no litellm, no provider keys. The api uses the deterministic
+# MockClient + in-memory store and opens no outbound connection.
+#
+#   docker compose -f docker/compose.mock.yaml up -d --build
+#   curl http://127.0.0.1:8000/health/live
+#
+# The HTTP API always authenticates, so MERIDIAN_CALLER_KEY_HASHES is required
+# here too ("caller_id:<sha256 hex of token>:<daily cap>", see .env.example).
+# Standalone file (not an overlay) so no live dependency can leak in.
+name: meridian-mock
+
+networks:
+  edge_net:
+    driver: bridge
+
+services:
+  api:
+    image: meridian-api:gate6
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "10001:10001"
+    read_only: true
+    tmpfs: ["/tmp"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      MOCK_LLM: "true"
+      GUARDRAILS_ENABLED: "false"
+      MERIDIAN_CALLER_KEY_HASHES: ${MERIDIAN_CALLER_KEY_HASHES:?required}
+      MERIDIAN_LOG_LEVEL: ${MERIDIAN_LOG_LEVEL:-INFO}
+    networks: [edge_net]
+    stop_grace_period: 400s
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=2)\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s

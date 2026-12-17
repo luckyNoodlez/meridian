@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final
 
+from meridian.budgets.reservations import RunCostReader, RunCostSnapshot
 from meridian.config import AppConfig
 from meridian.context.ledger import LedgerRegistry
 from meridian.context.projection import ContextBudget, ContextSection, project
@@ -48,6 +49,8 @@ from meridian.context.prompts import ChatMessage, new_nonce, render_messages
 from meridian.errors import (
     ConfigurationError,
     DependencyUnavailableError,
+    IdempotencyConflictError,
+    IdempotencyInProgressError,
     InternalError,
     MeridianError,
     OutputGuardFailedError,
@@ -62,10 +65,11 @@ from meridian.execution.attempts import (
 from meridian.execution.circuit_breaker import CircuitBreaker
 from meridian.execution.client import AsyncGatewayClient
 from meridian.execution.deadlines import RunDeadline
+from meridian.execution.idempotency import IdempotencyClaim, request_hash
 from meridian.guards.input_guard import InputGuard, InputGuardResult
 from meridian.guards.output_guard import OutputGuard, OutputGuardReport
 from meridian.persistence.mock_store import MockStore
-from meridian.persistence.ports import RunStore
+from meridian.persistence.ports import IdempotencyOutcome, RunStore
 from meridian.pipeline.repair import run_repair_loop
 from meridian.pipeline.routing import (
     AutoSkipInputs,
@@ -153,6 +157,8 @@ class RunResult:
     attempts: tuple[AttemptRecord, ...]
     node_events: tuple[NodeEvent, ...]
     ledger: ContextLedger | None
+    # True when an Idempotency-Key replay returned the stored response (zero model calls).
+    replayed: bool = False
 
 
 # --------------------------------------------------------------------------- runner
@@ -183,10 +189,20 @@ class PipelineRunner:
                     "MOCK_LLM=false requires an explicit run store and budget ledger"
                 )
         self._config = config
+        self._client = client
         self._models = config.models
         self._store: RunStore = store if store is not None else MockStore()
         self._input_guard = input_guard or InputGuard.from_policy(config.policy)
-        self._output_guard = output_guard or OutputGuard()
+        master_key = config.settings.litellm_master_key
+        self._output_guard = output_guard or OutputGuard.from_policy(
+            config.policy,
+            # A configured gateway key must never appear in returned output.
+            known_secret_values=() if master_key is None else (master_key.get_secret_value(),),
+        )
+        # Ledgers that can report a run's totals feed CostSummary (Gate 6).
+        self._cost_reader: RunCostReader | None = (
+            reservations if isinstance(reservations, RunCostReader) else None
+        )
         self._monotonic = monotonic
         self._now = now
         self._new_id = new_id
@@ -207,15 +223,41 @@ class PipelineRunner:
     def store(self) -> RunStore:
         return self._store
 
+    async def gateway_ready(self, *, timeout_s: float) -> bool:
+        """Readiness of the model gateway (liveliness only; never a paid call)."""
+        return await self._client.check_health(timeout_s=timeout_s)
+
     # ------------------------------------------------------------------ public
     async def run(
-        self, request: PipelineRequest, *, caller_id: str = DEFAULT_CALLER_ID
+        self,
+        request: PipelineRequest,
+        *,
+        caller_id: str = DEFAULT_CALLER_ID,
+        idempotency_key: str | None = None,
     ) -> PipelineResponse:
-        return (await self.execute(request, caller_id=caller_id)).response
+        result = await self.execute(request, caller_id=caller_id, idempotency_key=idempotency_key)
+        return result.response
 
     async def execute(
-        self, request: PipelineRequest, *, caller_id: str = DEFAULT_CALLER_ID
+        self,
+        request: PipelineRequest,
+        *,
+        caller_id: str = DEFAULT_CALLER_ID,
+        idempotency_key: str | None = None,
     ) -> RunResult:
+        """Run one request. With ``idempotency_key`` the run and key are claimed atomically.
+
+        Raises ``IdempotencyConflictError`` (same key, different request) and
+        ``IdempotencyInProgressError`` (same request still running) before any
+        run is created. A completed key returns the stored response with
+        ``replayed=True`` and makes zero model calls. ``InvalidRequestError`` if
+        the key is malformed.
+        """
+        claim = (
+            None
+            if idempotency_key is None
+            else IdempotencyClaim(idempotency_key, request_hash(request))
+        )
         deadlines = self._models.deadlines
         ctx = RunContext(
             run_id=self._new_id(),
@@ -232,7 +274,7 @@ class PipelineRunner:
             ),
         )
         try:
-            await self._store.create_run(
+            started = await self._store.start_run(
                 run_id=ctx.run_id,
                 caller_id=caller_id,
                 mode=request.mode,
@@ -240,11 +282,27 @@ class PipelineRunner:
                 task_sha256=sha256_hex(request.task),
                 pricing_version=self._config.pricing_sha256,
                 retention_days=self._config.policy.retention.retention_days,
+                claim=claim,
+                lease_s=self._config.policy.budgets.idempotency_lease_s,
             )
+        except IdempotencyConflictError:
+            raise
         except MeridianError:
             # Fail closed before any model call (spec 5.1: zero provider calls).
             response = self._failure(ctx, DependencyUnavailableError(failed_layer="persistence"))
             return self._result(ctx, response)
+        if started.outcome is IdempotencyOutcome.IN_PROGRESS:
+            raise IdempotencyInProgressError()
+        if started.outcome is IdempotencyOutcome.REPLAY:
+            if started.response_json is None:  # pragma: no cover - stores guarantee it
+                raise InternalError("replayed idempotency key has no stored response")
+            return RunResult(
+                response=PipelineResponse.model_validate_json(started.response_json),
+                attempts=(),
+                node_events=(),
+                ledger=None,
+                replayed=True,
+            )
         try:
             response = await self._pipeline(ctx)
         except MeridianError as exc:
@@ -656,9 +714,21 @@ class PipelineRunner:
             reconciliation_status=status,
         )
 
+    async def _with_ledger_cost(
+        self, ctx: RunContext, response: PipelineResponse
+    ) -> PipelineResponse:
+        """Replace the attempt-derived cost with the ledger's authoritative run totals."""
+        if self._cost_reader is None:
+            return response
+        snapshot = await self._cost_reader.run_cost(ctx.run_id)
+        if snapshot is None:
+            raise PersistenceFailedError(failed_layer="persistence")
+        return response.model_copy(update={"cost": _merge_ledger_cost(response.cost, snapshot)})
+
     async def _persist(self, ctx: RunContext, response: PipelineResponse) -> PipelineResponse:
         """Write telemetry + the final response. Never re-runs a model call on failure."""
         try:
+            response = await self._with_ledger_cost(ctx, response)
             for attempt in ctx.attempts.values():
                 await self._store.record_attempt(attempt)
             for event in ctx.node_events:
@@ -727,6 +797,30 @@ class PipelineRunner:
 
     def _ms_since(self, started: float) -> int:
         return max(0, round((self._monotonic() - started) * 1000))
+
+
+def _merge_ledger_cost(cost: CostSummary, snapshot: RunCostSnapshot) -> CostSummary:
+    """Ledger totals win over attempt sums; anything still booked as uncertain or
+    reserved (never settled) makes the whole run ``uncertain``."""
+    status: ReconciliationStatus = cost.reconciliation_status
+    if status == "mock_zero" and not (snapshot.settled_usd or snapshot.uncertain_usd):
+        # Mock attempts settle at exactly $0; the ledger's worst-case estimates
+        # for them are hypothetical and mock_zero summaries carry no amounts.
+        return cost
+    if snapshot.uncertain_usd > 0 or snapshot.reserved_usd > 0:
+        status = "uncertain"
+    elif status == "none" and snapshot.settled_usd > 0:  # pragma: no cover - defensive
+        status = "reconciled"
+    return CostSummary(
+        reserved_usd=snapshot.reserved_usd,
+        actual_reported_usd=snapshot.settled_usd,
+        estimated_usd=snapshot.estimated_usd,
+        uncertain_usd=snapshot.uncertain_usd,
+        cost_by_layer=dict(cost.cost_by_layer),
+        cost_by_attempt=dict(cost.cost_by_attempt),
+        reconciliation_status=status,
+        budget_overrun=snapshot.budget_overrun,
+    )
 
 
 def _identity(text: str) -> str:

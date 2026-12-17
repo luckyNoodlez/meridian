@@ -1,0 +1,69 @@
+# SMOKE-TEST ONLY copy of config/litellm.config.yaml (Gate 6).
+# Identical to the production file except for one added line per alias,
+# `api_base: os.environ/SMOKE_API_BASE`, which points LiteLLM at the stub
+# provider (scripts/smoke/stub_provider.py) instead of a real provider.
+# tests/unit/test_docker_config.py fails if the two files drift apart.
+# Stateless LiteLLM proxy config (spec 8.3). Mounted read-only into the
+# litellm container only. Deliberately absent: database_url, max_budget,
+# virtual keys, fallbacks, caching.
+#
+# Verified against the pinned image ghcr.io/berriai/litellm:v1.108.32 by the
+# Gate 6 smoke test (scripts/smoke/run_smoke.py live, 2026-12-17):
+#   [V U01] `model: os.environ/...` and `api_key: os.environ/...` interpolate.
+#   [V U05] two identical requests -> two upstream calls (no response cache).
+#   [V]     num_retries: 0 -> a provider 500/429 reaches the app after exactly
+#           one upstream call; attempted-retries/fallbacks headers are 0.
+# Re-run the smoke test whenever the image pin changes.
+model_list:
+  - model_name: l1-primary
+    litellm_params:
+      model: os.environ/L1_PRIMARY_MODEL
+      api_key: os.environ/L1_PRIMARY_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l1-backup
+    litellm_params:
+      model: os.environ/L1_BACKUP_MODEL
+      api_key: os.environ/L1_BACKUP_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l2-primary
+    litellm_params:
+      model: os.environ/L2_PRIMARY_MODEL
+      api_key: os.environ/L2_PRIMARY_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l2-backup
+    litellm_params:
+      model: os.environ/L2_BACKUP_MODEL
+      api_key: os.environ/L2_BACKUP_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l3-primary
+    litellm_params:
+      model: os.environ/L3_PRIMARY_MODEL
+      api_key: os.environ/L3_PRIMARY_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l3-backup
+    litellm_params:
+      model: os.environ/L3_BACKUP_MODEL
+      api_key: os.environ/L3_BACKUP_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l4-primary
+    litellm_params:
+      model: os.environ/L4_PRIMARY_MODEL
+      api_key: os.environ/L4_PRIMARY_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+  - model_name: l4-backup
+    litellm_params:
+      model: os.environ/L4_BACKUP_MODEL
+      api_key: os.environ/L4_BACKUP_API_KEY
+      api_base: os.environ/SMOKE_API_BASE
+
+router_settings:
+  num_retries: 0                 # App is the single retry owner (no fallbacks list)
+  enable_pre_call_checks: true   # Pre-call context-window check
+
+litellm_settings:
+  cache: false                   # [V U05]
+  drop_params: false
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  allowed_routes: ["/chat/completions"]   # Health endpoints remain reachable [V U10]

@@ -494,7 +494,7 @@ class TestFailClosed:
 
     def test_store_unavailable_before_run_makes_no_call(self, config: AppConfig) -> None:
         class DownStore(MockStore):
-            async def create_run(self, **kwargs: Any) -> Any:
+            async def start_run(self, **kwargs: Any) -> Any:
                 raise InternalError("store down")
 
         runner, client = make_runner(config, store=DownStore())

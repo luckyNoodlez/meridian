@@ -1,0 +1,15 @@
+# SYNTHETIC SMOKE-TEST PRICES. NOT REAL PROVIDER PRICES. Never use for spend.
+# Mounted as pricing.yaml ONLY by docker/compose.smoke.yaml, so the live-mode
+# api (which refuses unpriced aliases) can run against the stub provider.
+pricing_version: "synthetic-smoke-2026-12"
+currency: USD
+
+aliases:
+  l1-primary: { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l1-backup:  { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l2-primary: { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l2-backup:  { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l3-primary: { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l3-backup:  { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l4-primary: { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }
+  l4-backup:  { input_usd_per_1m: "3.00", output_usd_per_1m: "15.00", is_free: false, source_url: "https://example.invalid/synthetic-smoke-pricing", effective_date: "2026-12-01" }

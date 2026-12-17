@@ -1,0 +1,64 @@
+# SMOKE-TEST OVERLAY (Gate 6). Never for production. Use with compose.yaml:
+#
+#   python scripts/smoke/run_smoke.py live     # does all of this for you
+#
+# Swaps the real providers for scripts/smoke/stub_provider.py on the
+# provider_egress network, mounts the smoke LiteLLM config (production config +
+# api_base only) and SYNTHETIC pricing, and adds a one-shot `smoke-runner` that
+# runs scripts/smoke/gateway_checks.py against the REAL pinned LiteLLM image
+# (U01, U05, U32, zero hidden retries / fallbacks).
+services:
+  stub-provider:
+    image: meridian-api:gate6
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "10001:10001"
+    read_only: true
+    command: ["python", "/smoke/stub_provider.py", "8080"]
+    volumes:
+      - ../scripts/smoke:/smoke:ro
+    networks:
+      provider_egress:
+        aliases: [stub-provider]
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)\""]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  litellm:
+    environment:
+      SMOKE_API_BASE: http://stub-provider:8080/v1
+    volumes: !override
+      - ../scripts/smoke/litellm.smoke.config.yaml:/app/config.yaml:ro
+    depends_on:
+      stub-provider:
+        condition: service_healthy
+
+  api:
+    environment:
+      MERIDIAN_CONFIG_DIR: /smoke-config
+    volumes:
+      - ../config/models.yaml:/smoke-config/models.yaml:ro
+      - ../config/policy.yaml:/smoke-config/policy.yaml:ro
+      - ../scripts/smoke/pricing.synthetic.yaml:/smoke-config/pricing.yaml:ro
+
+  smoke-runner:
+    image: meridian-api:gate6
+    profiles: ["smoke"]
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    user: "10001:10001"
+    read_only: true
+    command: ["python", "/smoke/gateway_checks.py"]
+    environment:
+      LITELLM_URL: http://litellm:4000
+      STUB_URL: http://stub-provider:8080
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?required}
+      L1_PRIMARY_MODEL: ${L1_PRIMARY_MODEL:?required}
+      L1_PRIMARY_API_KEY: ${L1_PRIMARY_API_KEY:?required}
+    volumes:
+      - ../scripts/smoke:/smoke:ro
+    networks: [backend_internal, provider_egress]

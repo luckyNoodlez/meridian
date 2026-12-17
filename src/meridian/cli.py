@@ -13,6 +13,7 @@ code 3 and say which gate provides them, instead of pretending to work.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from collections.abc import Sequence
 from decimal import Decimal, InvalidOperation
@@ -73,11 +74,34 @@ def _ttl_arg(value: str) -> int:
     return parsed
 
 
+_RESERVATION_ID: Final = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_PLAIN_USD: Final = re.compile(r"^[0-9]{1,4}(\.[0-9]{1,8})?$")
+
+
+def _reservation_id_arg(value: str) -> str:
+    if not _RESERVATION_ID.fullmatch(value):
+        raise argparse.ArgumentTypeError("must be 1-64 letters, digits, '_' or '-'")
+    return value
+
+
+def _usd_arg(value: str) -> Decimal:
+    if not _PLAIN_USD.fullmatch(value):
+        raise argparse.ArgumentTypeError("must be a plain decimal like 0.01234 (<= 8 places)")
+    return Decimal(value)
+
+
+def _reason_arg(value: str) -> str:
+    text = value.strip()
+    if not 3 <= len(text) <= 200 or not text.isprintable():  # noqa: PLR2004
+        raise argparse.ArgumentTypeError("must be 3-200 printable characters")
+    return text
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meridian",
         description=(
-            "MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 5, mock + live LiteLLM client)."
+            "MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 6, Docker-deployable v1.0)."
         ),
     )
     parser.add_argument("--version", action="version", version=f"meridian {__version__}")
@@ -122,6 +146,39 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reap.add_argument(
         "--dry-run", action="store_true", help="Count stale reservations without changing them."
+    )
+    settle = sub.add_parser(
+        "settle-uncertain",
+        help=(
+            "Operator: list uncertain reservations, or settle one (uncertain -> reconciled) "
+            "after checking the provider invoice/usage."
+        ),
+        description=(
+            "Uncertain reservations keep their estimate booked against every cap until an "
+            "operator records the real cost from the provider invoice or usage console. "
+            "Settling moves the estimate out of uncertain_usd and adds --actual-usd to "
+            "settled_usd (daily, caller and run rows) with an append-only journal entry. "
+            "It cannot be undone. Needs MOCK_LLM=false and DATABASE_URL."
+        ),
+    )
+    action = settle.add_mutually_exclusive_group(required=True)
+    action.add_argument("--list", action="store_true", help="List uncertain reservations.")
+    action.add_argument("--reservation-id", type=_reservation_id_arg, help="Reservation to settle.")
+    settle.add_argument(
+        "--actual-usd",
+        type=_usd_arg,
+        help="Invoice-verified cost in USD (plain decimal, <= 8 places, e.g. 0.01234).",
+    )
+    settle.add_argument(
+        "--reason",
+        type=_reason_arg,
+        help="Audit note, e.g. the invoice or usage-console reference (3-200 chars).",
+    )
+    settle.add_argument(
+        "--limit", type=_positive_int, default=100, help="Rows for --list. Default: 100"
+    )
+    settle.add_argument(
+        "--dry-run", action="store_true", help="Show the change without writing it."
     )
     sub.add_parser("eval", help="Run the strategy evaluation harness (Gate 8).")
     sub.add_parser(
@@ -318,6 +375,76 @@ def _cmd_reap(args: argparse.Namespace) -> int:
         return EXIT_DATABASE
 
 
+def _cmd_settle_uncertain(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    if not args.list and (args.actual_usd is None or args.reason is None):
+        parser.error("settle-uncertain --reservation-id needs --actual-usd and --reason")
+    if args.list and (args.actual_usd is not None or args.reason is not None or args.dry_run):
+        parser.error("settle-uncertain --list takes only --limit")
+    dsn = _database_url("settle-uncertain")
+    if dsn is None:
+        return EXIT_CONFIG
+    from meridian.errors import MeridianError  # noqa: PLC0415
+    from meridian.persistence.postgres_store import (  # noqa: PLC0415
+        PostgresDatabase,
+        fetch_reservation,
+        list_uncertain_reservations,
+        resolve_uncertain_reservation,
+        run_async,
+    )
+
+    async def _list(db: PostgresDatabase) -> int:
+        rows = await list_uncertain_reservations(db, limit=args.limit)
+        print(f"uncertain reservations: {len(rows)} (oldest first, limit {args.limit})")
+        for r in rows:
+            print(
+                f"{r.reservation_id} run={r.run_id} caller={r.caller_id} date={r.budget_date} "
+                f"tier={r.tier} alias={r.alias} estimate_usd={r.estimate_usd} "
+                f"reason={r.reason or '-'} since={r.updated_at.isoformat()}"
+            )
+        return EXIT_OK
+
+    async def _settle(db: PostgresDatabase) -> int:
+        record = await fetch_reservation(db, args.reservation_id)
+        if record is None:
+            print("error: no such reservation", file=sys.stderr)
+            return EXIT_INVALID_REQUEST
+        if record.status != "uncertain":
+            print(
+                f"error: reservation is {record.status}, not uncertain; nothing changed",
+                file=sys.stderr,
+            )
+            return EXIT_INVALID_REQUEST
+        change = (
+            f"{record.reservation_id}: uncertain -> reconciled;"
+            f" uncertain_usd -{record.estimate_usd}, settled_usd +{args.actual_usd}"
+            f" (daily {record.budget_date}, caller {record.caller_id}, run {record.run_id})"
+        )
+        if args.dry_run:
+            print(f"dry run: {change}; nothing changed")
+            return EXIT_OK
+        settled = await resolve_uncertain_reservation(
+            db, args.reservation_id, actual_usd=args.actual_usd, reason=args.reason
+        )
+        print(f"settled: {change}; status={settled.status} actual_usd={settled.actual_usd}")
+        if args.actual_usd > record.estimate_usd:
+            print(
+                "note: actual cost exceeds the reserved estimate; budget_overrun is recorded "
+                "if a cap is now exceeded.",
+                file=sys.stderr,
+            )
+        return EXIT_OK
+
+    async def _go() -> int:
+        async with await PostgresDatabase.open(dsn, min_size=1, max_size=1) as db:
+            return await (_list(db) if args.list else _settle(db))
+
+    try:
+        return run_async(_go())
+    except MeridianError as exc:
+        print(f"database error: {exc.safe_message}", file=sys.stderr)
+        return EXIT_DATABASE
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -330,6 +457,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_migrate(args)
     if command == "reap-reservations":
         return _cmd_reap(args)
+    if command == "settle-uncertain":
+        return _cmd_settle_uncertain(args, parser)
     print(
         f"`meridian {command}` is not implemented yet: arrives in {_NOT_YET[command]}.",
         file=sys.stderr,
