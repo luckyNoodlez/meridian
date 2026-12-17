@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import os
 import socket
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+if sys.platform == "win32":
+    from asyncio.windows_events import IocpProactor
 
 # Default the whole suite to mock mode unless a run explicitly opts out.
 os.environ.setdefault("MOCK_LLM", "true")
@@ -89,6 +93,20 @@ def socket_trap(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(socket, "gethostbyname", _blocked("socket.gethostbyname (DNS)"))
     monkeypatch.setattr(socket, "gethostbyname_ex", _blocked("socket.gethostbyname_ex (DNS)"))
     monkeypatch.setattr(socket, "gethostbyaddr", _blocked("socket.gethostbyaddr (DNS)"))
+
+    if sys.platform == "win32":
+
+        async def _blocked_proactor_connect(
+            self: Any,
+            conn: socket.socket,
+            address: Any,
+        ) -> Any:
+            raise OutboundNetworkBlocked(
+                "network access blocked in MOCK_LLM=true: IocpProactor.connect"
+            )
+
+        monkeypatch.setattr(IocpProactor, "connect", _blocked_proactor_connect)
+
     yield
 
 
