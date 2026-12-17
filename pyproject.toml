@@ -39,6 +39,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "types-PyYAML>=6.0.12",
+    "pytest-cov>=6.0",
 ]
 
 [build-system]
@@ -91,3 +92,11 @@ minversion = "8.0"
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
+
+[tool.coverage.run]
+branch = true
+source = ["meridian"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
