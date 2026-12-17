@@ -20,7 +20,8 @@ import pytest
 
 from meridian.cli import EXIT_OK, EXIT_RUN_FAILED, main
 from meridian.config import AppConfig
-from meridian.errors import InternalError, PersistenceFailedError
+from meridian.errors import ConfigurationError, InternalError, PersistenceFailedError
+from meridian.execution.attempts import ZeroCostReservations
 from meridian.execution.client import GatewayError, MockClient, MockReply
 from meridian.persistence.mock_store import MockStore
 from meridian.pipeline.runner import PipelineRunner, RunResult
@@ -595,7 +596,7 @@ class TestNonMockAccounting:
         live_settings = config.settings.model_copy(update={"mock_llm": False})
         live = dataclasses.replace(config, settings=live_settings)
         client = LiveLikeClient({"l1": [MockReply.fail(GatewayError("timeout"))]})
-        runner = PipelineRunner(live, client=client, sleep=SleepRecorder())
+        runner = PipelineRunner(live, client=client, sleep=SleepRecorder(), **_explicit_stand_ins())
         result = asyncio.run(runner.execute(request()))
         cost = result.response.cost
         assert result.response.status == "ok"
@@ -610,10 +611,27 @@ class TestNonMockAccounting:
         live = dataclasses.replace(
             config, settings=config.settings.model_copy(update={"mock_llm": False})
         )
-        runner = PipelineRunner(live, client=LiveLikeClient(), sleep=SleepRecorder())
+        runner = PipelineRunner(
+            live, client=LiveLikeClient(), sleep=SleepRecorder(), **_explicit_stand_ins()
+        )
         cost = asyncio.run(runner.run(request())).cost
         assert cost.reconciliation_status == "reconciled"
         assert set(cost.cost_by_layer) == {"l1", "l2", "l3", "l4"}
+
+    def test_live_mode_refuses_implicit_stand_ins(self, config: AppConfig) -> None:
+        live = dataclasses.replace(
+            config, settings=config.settings.model_copy(update={"mock_llm": False})
+        )
+        with pytest.raises(ConfigurationError, match="explicit run store and budget ledger"):
+            PipelineRunner(live, client=LiveLikeClient())
+        with pytest.raises(ConfigurationError, match="live gateway client"):
+            PipelineRunner(live, client=MockClient(), **_explicit_stand_ins())
+
+
+def _explicit_stand_ins() -> dict[str, Any]:
+    """Live-mode runners must name their store and ledger; these tests opt in to
+    the $0 stand-ins on purpose (they check attempt accounting, not caps)."""
+    return {"store": MockStore(), "reservations": ZeroCostReservations()}
 
 
 # --------------------------------------------------------------------------- CLI

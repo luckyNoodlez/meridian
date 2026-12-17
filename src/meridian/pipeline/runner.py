@@ -15,8 +15,17 @@ Graph (all transitions decided by ``pipeline/routing.py`` and
 
 Any ``MeridianError`` ends the run fail-closed with a typed error envelope and
 the partial lineage. Cancellation propagates (the attempt layer settles the
-in-flight reservation first). In mock mode the runner refuses any client that
-is not the zero-network ``MockClient``.
+in-flight reservation first).
+
+Mode wiring (enforced in ``__init__``):
+
+* MOCK_LLM=true: only the zero-network ``MockClient``; store and reservations
+  default to ``MockStore`` and the $0 ``ZeroCostReservations`` stand-in.
+* MOCK_LLM=false: a live (non-mock) client AND an explicit run store AND an
+  explicit budget ledger are required, so a paid call can never run against
+  the $0 stand-in or an in-memory store. ``pipeline.factory.open_pipeline_runner``
+  builds the live set: ``LiteLLMClient`` + ``PostgresRunStore`` +
+  ``PostgresLedger``.
 """
 
 from __future__ import annotations
@@ -166,6 +175,13 @@ class PipelineRunner:
     ) -> None:
         if config.settings.mock_llm and not client.is_mock:
             raise ConfigurationError("MOCK_LLM=true requires the zero-network MockClient")
+        if not config.settings.mock_llm:
+            if client.is_mock:
+                raise ConfigurationError("MOCK_LLM=false requires the live gateway client")
+            if store is None or reservations is None:
+                raise ConfigurationError(
+                    "MOCK_LLM=false requires an explicit run store and budget ledger"
+                )
         self._config = config
         self._models = config.models
         self._store: RunStore = store if store is not None else MockStore()
@@ -179,6 +195,7 @@ class PipelineRunner:
             models=config.models,
             breaker=breaker or CircuitBreaker.from_config(config.models.circuit_breaker),
             reservations=reservations or ZeroCostReservations(new_id=new_id),
+            pricing=config.pricing,
             sleep=sleep,
             rng=rng,
             monotonic=monotonic,
@@ -618,8 +635,7 @@ class PipelineRunner:
         elif statuses == {"mock_zero"}:
             status = "mock_zero"
         else:
-            # Gate 3 only produces reconciled / mock_zero / none here; pricing-table
-            # "estimated" costs arrive with the Gate 4 ledger.
+            # Known costs (provider_reported or pricing_table) are reconciled.
             status = "reconciled"
         by_layer: dict[str, Decimal] = {}
         by_attempt: dict[str, Decimal] = {}

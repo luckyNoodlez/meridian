@@ -347,7 +347,7 @@ class TestGatewayClient:
     def test_build_client(self, clean_env: pytest.MonkeyPatch) -> None:
         assert isinstance(build_gateway_client(Settings()), MockClient)
         clean_env.setenv("MOCK_LLM", "false")
-        with pytest.raises(ConfigurationError, match="Gate 5"):
+        with pytest.raises(ConfigurationError, match="LITELLM_BASE_URL"):
             build_gateway_client(Settings())
 
     def test_runner_refuses_non_mock_client_in_mock_mode(
