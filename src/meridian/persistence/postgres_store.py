@@ -111,9 +111,8 @@ def run_async[T](coro: Awaitable[T]) -> T:
     async def _main() -> T:
         return await coro
 
-    if sys.platform == "win32":
-        return asyncio.run(_main(), loop_factory=asyncio.SelectorEventLoop)
-    return asyncio.run(_main())
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    return asyncio.run(_main(), loop_factory=loop_factory)
 
 
 @contextmanager
