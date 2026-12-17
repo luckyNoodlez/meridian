@@ -51,3 +51,8 @@ guardrails:
 
 retention:
   retention_days: 30              # runs.expires_at = now() + retention_days
+
+budgets:                          # Postgres ledger (spec 6.2); caller caps live in
+                                  # MERIDIAN_CALLER_KEY_HASHES
+  global_daily_cap_usd: "25.00"   # [A] all callers combined, per UTC day
+  idempotency_lease_s: 420        # [A] > deadlines.full_s (360): in-progress key lease

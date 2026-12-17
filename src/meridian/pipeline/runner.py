@@ -56,6 +56,7 @@ from meridian.execution.deadlines import RunDeadline
 from meridian.guards.input_guard import InputGuard, InputGuardResult
 from meridian.guards.output_guard import OutputGuard, OutputGuardReport
 from meridian.persistence.mock_store import MockStore
+from meridian.persistence.ports import RunStore
 from meridian.pipeline.repair import run_repair_loop
 from meridian.pipeline.routing import (
     AutoSkipInputs,
@@ -152,7 +153,7 @@ class PipelineRunner:
         config: AppConfig,
         *,
         client: AsyncGatewayClient,
-        store: MockStore | None = None,
+        store: RunStore | None = None,
         breaker: CircuitBreaker | None = None,
         reservations: ReservationPort | None = None,
         input_guard: InputGuard | None = None,
@@ -167,7 +168,7 @@ class PipelineRunner:
             raise ConfigurationError("MOCK_LLM=true requires the zero-network MockClient")
         self._config = config
         self._models = config.models
-        self._store = store if store is not None else MockStore()
+        self._store: RunStore = store if store is not None else MockStore()
         self._input_guard = input_guard or InputGuard.from_policy(config.policy)
         self._output_guard = output_guard or OutputGuard()
         self._monotonic = monotonic
@@ -186,7 +187,7 @@ class PipelineRunner:
         )
 
     @property
-    def store(self) -> MockStore:
+    def store(self) -> RunStore:
         return self._store
 
     # ------------------------------------------------------------------ public

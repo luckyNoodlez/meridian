@@ -28,6 +28,7 @@ import yaml
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from meridian.budgets.reservations import MIN_RESERVATION_TTL_S
 from meridian.errors import ConfigurationError
 from meridian.schemas.common import StrictBaseModel, TierName, UsdAmount
 from meridian.schemas.requests import (
@@ -306,6 +307,13 @@ class RetentionPolicy(StrictBaseModel):
     retention_days: int = Field(ge=1, le=3650)
 
 
+class BudgetPolicy(StrictBaseModel):
+    """Ledger caps (spec 6.2). Per-caller daily caps come from MERIDIAN_CALLER_KEY_HASHES."""
+
+    global_daily_cap_usd: Annotated[UsdAmount, Field(gt=0)]
+    idempotency_lease_s: PositiveSeconds
+
+
 class PolicyConfig(StrictBaseModel):
     version: Literal[1]
     auto_skip: AutoSkipPolicy
@@ -314,6 +322,7 @@ class PolicyConfig(StrictBaseModel):
     concurrency: ConcurrencyPolicy
     guardrails: GuardrailsPolicy
     retention: RetentionPolicy
+    budgets: BudgetPolicy
 
     @model_validator(mode="after")
     def _schema_keys_covered(self) -> Self:
@@ -439,6 +448,13 @@ def load_config(
     models = _validate_yaml(ModelsConfig, models_data, "models.yaml")
     pricing = _validate_yaml(PricingConfig, pricing_data, "pricing.yaml")
     policy = _validate_yaml(PolicyConfig, policy_data, "policy.yaml")
+
+    if max(t.attempt_timeout_s for t in models.tiers.values()) >= MIN_RESERVATION_TTL_S:
+        # The reaper would turn a still-running attempt into "uncertain".
+        raise ConfigurationError("every tier attempt_timeout_s must be below the reaper TTL")
+    if policy.budgets.idempotency_lease_s <= models.deadlines.full_s:
+        # A live run must never lose its Idempotency-Key lease mid-flight.
+        raise ConfigurationError("policy.yaml budgets.idempotency_lease_s must exceed full_s")
 
     if set(pricing.aliases) - set(models.aliases):
         raise ConfigurationError("pricing.yaml prices aliases that models.yaml does not define")
