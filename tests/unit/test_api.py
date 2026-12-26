@@ -1,4 +1,4 @@
-"""Gate 6: HTTP API service (FastAPI) in-process, zero network (socket trap armed).
+﻿"""Gate 6: HTTP API service (FastAPI) in-process, zero network (socket trap armed).
 
 Mock-mode tests use the real factory (MockClient + MockStore). "Live" tests use
 the live-mode config with SYNTHETIC prices, the real ``LiteLLMClient`` over
@@ -54,7 +54,7 @@ from tests.unit.test_litellm_client import (
     stub_litellm,
 )
 
-SECRET_MARKER = "SECRET-MARKER-sk-live-0123456789abcdef"
+SECRET_MARKER = "SECRET-MARKER-sk-live-0123456789abcdef"  # gitleaks:allow
 
 
 @pytest.fixture
