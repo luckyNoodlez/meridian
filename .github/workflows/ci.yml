@@ -1,0 +1,25 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy --strict src tests --platform linux
+      - run: uv run mypy --strict scripts
+      - run: uv run pytest --cov=meridian --cov-branch --cov-report=term-missing
+        env:
+          MOCK_LLM: "true"
+      - run: uv run coverage report --include='*/meridian/budgets/*,*/meridian/pipeline/routing.py,*/meridian/guards/*,*/meridian/execution/attempts.py' --fail-under=90
+      - run: uvx --from pip-audit pip-audit
+      - uses: gitleaks/gitleaks-action@v2

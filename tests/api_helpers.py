@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
@@ -65,7 +67,10 @@ def api_client(
 ) -> Iterator[TestClient]:
     """Run the app's lifespan around a TestClient (in-process: no sockets)."""
     app = create_app(config, runner=runner, **kwargs)
-    with TestClient(app, raise_server_exceptions=False) as client:
+    backend_options: dict[str, Any] | None = (
+        {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else None
+    )
+    with TestClient(app, raise_server_exceptions=False, backend_options=backend_options) as client:
         yield client
 
 

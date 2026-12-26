@@ -180,7 +180,8 @@ def build_parser() -> argparse.ArgumentParser:
     settle.add_argument(
         "--dry-run", action="store_true", help="Show the change without writing it."
     )
-    sub.add_parser("eval", help="Run the strategy evaluation harness (Gate 8).")
+    evaluation = sub.add_parser("eval", help="Run the offline strategy evaluation harness.")
+    evaluation.add_argument("--dataset", default="eval/seed_dataset.jsonl")
     sub.add_parser(
         "check-config",
         help="Validate environment + config/*.yaml and print a secret-free summary.",
@@ -445,10 +446,21 @@ def _cmd_settle_uncertain(args: argparse.Namespace, parser: argparse.ArgumentPar
         return EXIT_DATABASE
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
     parser = build_parser()
     args = parser.parse_args(argv)
     command: str = args.command
+    if command == "eval":
+        from pathlib import Path  # noqa: PLC0415
+
+        from meridian.eval.runner import run  # noqa: PLC0415
+
+        try:
+            print(run(Path(args.dataset)))
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"evaluation failed: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        return EXIT_OK
     if command == "check-config":
         return _cmd_check_config()
     if command == "run":

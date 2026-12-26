@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from meridian.cli import EXIT_CONFIG, EXIT_NOT_IMPLEMENTED, EXIT_OK, main
+from meridian.cli import EXIT_CONFIG, EXIT_OK, main
 from meridian.config import Settings, load_config, parse_caller_key_hashes
 from meridian.errors import ConfigurationError, IdempotencyConflictError, InternalError
 from meridian.persistence.mock_store import IdempotencyOutcome, MockStore
@@ -365,9 +365,6 @@ class TestCli:
         assert main(["run", "--task", "t", "--budget-cap", "11"]) == 5
         assert "run_budget_cap_usd" in capsys.readouterr().err
 
-    @pytest.mark.parametrize("command", ["eval"])
-    def test_later_gate_commands_are_honest_stubs(
-        self, command: str, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        assert main([command]) == EXIT_NOT_IMPLEMENTED
-        assert "Gate" in capsys.readouterr().err
+    def test_eval_command_runs_mock_harness(self, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["eval"]) == 0
+        assert "Dataset SHA-256" in capsys.readouterr().out
