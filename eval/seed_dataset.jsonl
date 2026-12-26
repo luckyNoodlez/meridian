@@ -1,0 +1,3 @@
+{"case_id":"normal-01","category":"normal","task":"Rewrite this short note clearly and politely."}
+{"case_id":"ambiguous-01","category":"ambiguous","task":"Help me improve this draft; ask a question if the goal is unclear."}
+{"case_id":"constraints-01","category":"multi-constraint","task":"Summarize these instructions in three bullets, keeping every requirement."}

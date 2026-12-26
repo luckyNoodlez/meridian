@@ -54,7 +54,7 @@ from tests.unit.test_litellm_client import (
     stub_litellm,
 )
 
-SECRET_MARKER = "SECRET-MARKER-sk-live-0123456789abcdef"
+SECRET_MARKER = "SECRET-MARKER-sk-live-0123456789abcdef"  # gitleaks:allow
 
 
 @pytest.fixture
