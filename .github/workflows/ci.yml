@@ -23,3 +23,5 @@ jobs:
       - run: uv run coverage report --include='*/meridian/budgets/*,*/meridian/pipeline/routing.py,*/meridian/guards/*,*/meridian/execution/attempts.py' --fail-under=90
       - run: uvx --from pip-audit pip-audit
       - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
