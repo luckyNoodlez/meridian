@@ -6,8 +6,7 @@ LiteLLM client, the Postgres run store and the Postgres budget ledger, for a
 caller configured in MERIDIAN_CALLER_KEY_HASHES (``--caller-id``; optional when
 exactly one caller is configured). Gate 4 adds ``migrate`` and ``reap-reservations``,
 which talk to Postgres and therefore refuse to run while MOCK_LLM=true (mock
-mode is zero-network). Commands whose engines arrive in later gates exit with
-code 3 and say which gate provides them, instead of pretending to work.
+mode is zero-network).
 """
 
 from __future__ import annotations
@@ -33,16 +32,12 @@ if TYPE_CHECKING:
 
 EXIT_OK: Final = 0
 EXIT_USAGE: Final = 2
-EXIT_NOT_IMPLEMENTED: Final = 3
 EXIT_CONFIG: Final = 4
 EXIT_INVALID_REQUEST: Final = 5
 EXIT_RUN_FAILED: Final = 6
 EXIT_DATABASE: Final = 7
 _SUCCESS_STATUSES: Final = frozenset({"ok", "ok_with_warnings", "clarification_required"})
 
-_NOT_YET: Final = {
-    "eval": "Gate 8 (strategy evaluation harness)",
-}
 _MIN_TTL_S: Final = 120  # == budgets.reservations.MIN_RESERVATION_TTL_S (kept import-free)
 
 
@@ -101,7 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="meridian",
         description=(
-            "MERIDIAN v1.0 4-tier LLM pipeline (maturity: Gate 6, Docker-deployable v1.0)."
+            "MERIDIAN v1.0 4-tier LLM pipeline (Gates 1-8: mock/live runtime, "
+            "Postgres ledger, HTTP API, Docker stack, deterministic eval harness)."
         ),
     )
     parser.add_argument("--version", action="version", version=f"meridian {__version__}")
@@ -182,6 +178,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluation = sub.add_parser("eval", help="Run the offline strategy evaluation harness.")
     evaluation.add_argument("--dataset", default="eval/seed_dataset.jsonl")
+    evaluation.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Report output format. Default: markdown",
+    )
     sub.add_parser(
         "check-config",
         help="Validate environment + config/*.yaml and print a secret-free summary.",
@@ -456,7 +458,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
         from meridian.eval.runner import run  # noqa: PLC0415
 
         try:
-            print(run(Path(args.dataset)))
+            print(run(Path(args.dataset), output_format=args.format), end="")
         except (OSError, ValueError, RuntimeError) as exc:
             print(f"evaluation failed: {exc}", file=sys.stderr)
             return EXIT_CONFIG
@@ -471,11 +473,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
         return _cmd_reap(args)
     if command == "settle-uncertain":
         return _cmd_settle_uncertain(args, parser)
-    print(
-        f"`meridian {command}` is not implemented yet: arrives in {_NOT_YET[command]}.",
-        file=sys.stderr,
-    )
-    return EXIT_NOT_IMPLEMENTED
+    raise ValueError(f"unknown command: {command}")
 
 
 if __name__ == "__main__":  # pragma: no cover

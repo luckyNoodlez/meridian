@@ -27,3 +27,31 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
+        env:
+          POSTGRES_USER: meridian
+          POSTGRES_PASSWORD: meridian_ci_test_password
+          POSTGRES_DB: meridian
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U meridian -d meridian"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run pytest -m postgres --cov=meridian.persistence.postgres_store --cov=meridian.persistence.migrate --cov-branch --cov-report=term-missing -q
+        env:
+          MOCK_LLM: "true"
+          MERIDIAN_TEST_DATABASE_URL: postgresql://meridian:meridian_ci_test_password@127.0.0.1:5432/meridian
+          DATABASE_URL: postgresql://meridian:meridian_ci_test_password@127.0.0.1:5432/meridian
