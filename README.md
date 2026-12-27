@@ -63,6 +63,9 @@ uv run meridian wrap --run-id local-1 --receipt wrap_receipt.json -- python -c "
 uv run meridian verify wrap_receipt.json
 ```
 
+See [docs/VERIFY_JSON_SCHEMA.md](docs/VERIFY_JSON_SCHEMA.md) for the exact `verify --json` payload, exit codes, and `wrap` exit-code semantics (non-zero exits record `status="released"` / `denial_reason="exit_code_<N>"` and do **not** claim "proven never dispatched" without egress interception).
+
+
 ## Mock Evaluation Demo
 
 ```powershell
