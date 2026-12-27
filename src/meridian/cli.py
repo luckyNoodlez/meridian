@@ -194,6 +194,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("receipt", help="Path to the RunReceipt JSON file to verify.")
     verify.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
+    demo = sub.add_parser("demo", help="Run offline deterministic demonstrations.")
+    demo_sub = demo.add_subparsers(dest="demo_command", metavar="SCENARIO", required=True)
+    chaos = demo_sub.add_parser(
+        "chaos",
+        help="Simulate cap denial, overcharge halt, lost reply, and stale-epoch refusal offline.",
+    )
+    chaos.add_argument("--run-id", default="demo-chaos-001", help="Run ID for the demo receipt.")
+    chaos.add_argument("--output", help="Optional path to write the signed RunReceipt JSON file.")
+    chaos.add_argument("--json", action="store_true", help="Print the full RunReceipt JSON.")
     return parser
 
 
@@ -516,6 +525,31 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return EXIT_OK if valid else 1
 
 
+def _cmd_demo_chaos(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from meridian.demo.chaos import build_chaos_receipt, format_chaos_summary  # noqa: PLC0415
+
+    receipt = build_chaos_receipt(run_id=args.run_id)
+    raw_json = receipt.model_dump_json(indent=2)
+    if args.output:
+        out_path = Path(args.output)
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(raw_json, encoding="utf-8")
+        except OSError as exc:
+            print(f"demo chaos failed: cannot write {out_path}: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+
+    if args.json:
+        print(raw_json)
+    else:
+        print(format_chaos_summary(receipt))
+        if args.output:
+            print(f"  wrote:               {args.output}")
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -543,6 +577,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
         return _cmd_settle_uncertain(args, parser)
     if command == "verify":
         return _cmd_verify(args)
+    if command == "demo" and args.demo_command == "chaos":
+        return _cmd_demo_chaos(args)
     raise ValueError(f"unknown command: {command}")
 
 
