@@ -218,6 +218,18 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="COMMAND",
         help="Command and arguments to execute (prefix with --).",
     )
+    receipt = sub.add_parser("receipt", help="Inspect and render RunReceipt artifacts.")
+    receipt_sub = receipt.add_subparsers(dest="receipt_command", metavar="ACTION", required=True)
+    receipt_md = receipt_sub.add_parser(
+        "markdown",
+        help="Render a RunReceipt JSON file as a Markdown summary or PR comment.",
+    )
+    receipt_md.add_argument("path", help="Path to a RunReceipt JSON file.")
+    receipt_md.add_argument(
+        "--github-comment",
+        action="store_true",
+        help="Include hidden HTML marker and full SHA-256 footer for PR comments.",
+    )
     return parser
 
 
@@ -600,6 +612,31 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
     return result.returncode
 
 
+def _cmd_receipt_markdown(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from meridian.receipt_render import render_receipt_markdown  # noqa: PLC0415
+    from meridian.schemas.v4 import RunReceipt  # noqa: PLC0415
+
+    path = Path(args.path)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"receipt markdown failed: cannot read {path}: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    try:
+        receipt = RunReceipt.model_validate_json(raw)
+    except ValidationError as exc:
+        print(f"receipt markdown failed: invalid RunReceipt in {path}: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    print(render_receipt_markdown(receipt, github_comment=args.github_comment))
+    return EXIT_OK
+
+
 def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -631,6 +668,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
         return _cmd_demo_chaos(args)
     if command == "wrap":
         return _cmd_wrap(args)
+    if command == "receipt" and args.receipt_command == "markdown":
+        return _cmd_receipt_markdown(args)
     raise ValueError(f"unknown command: {command}")
 
 
