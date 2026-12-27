@@ -188,6 +188,12 @@ def build_parser() -> argparse.ArgumentParser:
         "check-config",
         help="Validate environment + config/*.yaml and print a secret-free summary.",
     )
+    verify = sub.add_parser(
+        "verify",
+        help="Offline-verify a RunReceipt JSON file (tamper-evidence hash check, no DB/API keys).",
+    )
+    verify.add_argument("receipt", help="Path to the RunReceipt JSON file to verify.")
+    verify.add_argument("--json", action="store_true", help="Emit machine-readable JSON output.")
     return parser
 
 
@@ -448,6 +454,68 @@ def _cmd_settle_uncertain(args: argparse.Namespace, parser: argparse.ArgumentPar
         return EXIT_DATABASE
 
 
+def _cmd_verify(args: argparse.Namespace) -> int:
+    import hmac  # noqa: PLC0415
+    import json  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from meridian.schemas.v4 import RunReceipt  # noqa: PLC0415
+
+    path = Path(args.receipt)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"verify failed: cannot read {path}: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    try:
+        receipt = RunReceipt.model_validate_json(raw)
+    except (ValidationError, ValueError) as exc:
+        print(f"verify failed: invalid RunReceipt JSON: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    expected = receipt.compute_receipt_hash()
+    provided = receipt.receipt_hash
+    valid = provided is not None and bool(provided) and hmac.compare_digest(provided, expected)
+
+    payload = {
+        "valid": valid,
+        "run_id": receipt.run_id,
+        "manifest_revision": receipt.manifest_revision,
+        "base_commit": receipt.base_commit,
+        "expected_hash": expected,
+        "receipt_hash": provided,
+        "counts": {
+            "operations": len(receipt.operations),
+            "events": len(receipt.events),
+            "verdicts": len(receipt.verdicts),
+            "refused_publications": len(receipt.refused_publications),
+            "quarantine_records": len(receipt.quarantine_records),
+            "reaper_log": len(receipt.reaper_log),
+            "overcommitted_scopes": len(receipt.overcommitted_scopes),
+            "adapter_incidents": len(receipt.adapter_incidents),
+        },
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    elif valid:
+        print(
+            f"VALID: {receipt.run_id} ({receipt.manifest_revision}) "
+            f"sha256={expected[:16]}... "
+            f"[ops={len(receipt.operations)} events={len(receipt.events)} "
+            f"verdicts={len(receipt.verdicts)} refused={len(receipt.refused_publications)}]"
+        )
+    else:
+        print(
+            f"INVALID: receipt_hash mismatch for {receipt.run_id} "
+            f"(expected={expected}, got={provided!r})",
+            file=sys.stderr,
+        )
+    return EXIT_OK if valid else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -473,6 +541,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
         return _cmd_reap(args)
     if command == "settle-uncertain":
         return _cmd_settle_uncertain(args, parser)
+    if command == "verify":
+        return _cmd_verify(args)
     raise ValueError(f"unknown command: {command}")
 
 
