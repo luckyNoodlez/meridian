@@ -203,6 +203,21 @@ def build_parser() -> argparse.ArgumentParser:
     chaos.add_argument("--run-id", default="demo-chaos-001", help="Run ID for the demo receipt.")
     chaos.add_argument("--output", help="Optional path to write the signed RunReceipt JSON file.")
     chaos.add_argument("--json", action="store_true", help="Print the full RunReceipt JSON.")
+    wrap = sub.add_parser(
+        "wrap",
+        help="Run a command and emit a signed, offline-verifiable RunReceipt.",
+    )
+    wrap.add_argument("--run-id", default="wrap-run-001", help="Run ID for the receipt.")
+    wrap.add_argument("--manifest-revision", default="wrap-rev-1", help="Manifest revision label.")
+    wrap.add_argument("--stage-id", default="wrap", help="Stage ID for the recorded operation.")
+    wrap.add_argument("--receipt", help="Optional path to write the signed RunReceipt JSON file.")
+    wrap.add_argument("--json", action="store_true", help="Print the full RunReceipt JSON.")
+    wrap.add_argument(
+        "wrapped_command",
+        nargs="+",
+        metavar="COMMAND",
+        help="Command and arguments to execute (prefix with --).",
+    )
     return parser
 
 
@@ -550,6 +565,41 @@ def _cmd_demo_chaos(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_wrap(args: argparse.Namespace) -> int:
+    from pathlib import Path  # noqa: PLC0415
+
+    from meridian.wrap import run_wrapped  # noqa: PLC0415
+
+    cmd = list(args.wrapped_command)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("wrap failed: missing command after --", file=sys.stderr)
+        return EXIT_CONFIG
+
+    receipt_path = Path(args.receipt) if args.receipt else None
+    try:
+        result = run_wrapped(
+            cmd,
+            run_id=args.run_id,
+            manifest_revision=args.manifest_revision,
+            stage_id=args.stage_id,
+            receipt_path=receipt_path,
+        )
+    except OSError as exc:
+        print(f"wrap failed: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+
+    if args.json:
+        print(result.receipt.model_dump_json(indent=2))
+    else:
+        digest = result.receipt.receipt_hash or ""
+        print(f"WRAP: {result.receipt.run_id} exit={result.returncode} sha256={digest[:16]}...")
+        if receipt_path is not None:
+            print(f"  wrote: {receipt_path}")
+    return result.returncode
+
+
 def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -579,6 +629,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
         return _cmd_verify(args)
     if command == "demo" and args.demo_command == "chaos":
         return _cmd_demo_chaos(args)
+    if command == "wrap":
+        return _cmd_wrap(args)
     raise ValueError(f"unknown command: {command}")
 
 
