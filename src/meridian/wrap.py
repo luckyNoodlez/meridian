@@ -32,7 +32,13 @@ def build_wrap_receipt(
     base_commit: str = DEFAULT_WRAP_BASE_COMMIT,
     stage_id: str = "wrap",
 ) -> RunReceipt:
-    """Build a signed RunReceipt recording a wrapped command execution."""
+    """Build a signed RunReceipt recording a wrapped command execution.
+
+    A non-zero exit code is recorded as ``status="released"`` with
+    ``denial_reason="exit_code_<N>"``. This reflects the subprocess exit code
+    only and does NOT prove zero outbound dispatch occurred until real egress
+    interception is wired.
+    """
     status: OperationState = "reconciled" if returncode == 0 else "released"
     op = ReceiptOperation(
         operation_id=f"{run_id}:op-1",
