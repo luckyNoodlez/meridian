@@ -92,7 +92,7 @@ def _reason_arg(value: str) -> str:
     return text
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     parser = argparse.ArgumentParser(
         prog="meridian",
         description=(
@@ -229,6 +229,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--github-comment",
         action="store_true",
         help="Include hidden HTML marker and full SHA-256 footer for PR comments.",
+    )
+    cost_diff = sub.add_parser(
+        "cost-diff",
+        help="Offline-compare actual and reserved USD cost between two RunReceipt JSON files.",
+    )
+    cost_diff.add_argument("base", help="Path to the baseline RunReceipt JSON file.")
+    cost_diff.add_argument("head", help="Path to the candidate/head RunReceipt JSON file.")
+    cost_diff.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="Output format (default: markdown).",
+    )
+    cost_diff.add_argument(
+        "--fail-over-usd",
+        default=None,
+        help="Exit 1 if delta_actual_usd exceeds this Decimal USD threshold.",
     )
     return parser
 
@@ -612,6 +629,55 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
     return result.returncode
 
 
+def _cmd_cost_diff(args: argparse.Namespace) -> int:
+    from decimal import Decimal, InvalidOperation  # noqa: PLC0415
+    from pathlib import Path  # noqa: PLC0415
+
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from meridian.cost_diff import (  # noqa: PLC0415
+        compute_cost_diff,
+        format_cost_diff_json,
+        format_cost_diff_markdown,
+    )
+    from meridian.schemas.v4 import RunReceipt  # noqa: PLC0415
+
+    threshold: Decimal | None = None
+    if args.fail_over_usd is not None:
+        try:
+            threshold = Decimal(args.fail_over_usd)
+        except InvalidOperation:
+            print(
+                f"cost-diff failed: invalid --fail-over-usd value: {args.fail_over_usd!r}",
+                file=sys.stderr,
+            )
+            return EXIT_CONFIG
+
+    receipts: list[RunReceipt] = []
+    for label, raw_path in (("base", args.base), ("head", args.head)):
+        path = Path(raw_path)
+        try:
+            raw = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"cost-diff failed: cannot read {label} receipt {path}: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+        try:
+            receipts.append(RunReceipt.model_validate_json(raw))
+        except (ValidationError, ValueError) as exc:
+            print(f"cost-diff failed: invalid {label} RunReceipt JSON: {exc}", file=sys.stderr)
+            return EXIT_CONFIG
+
+    report = compute_cost_diff(receipts[0], receipts[1])
+    if args.format == "json":
+        print(format_cost_diff_json(report))
+    else:
+        print(format_cost_diff_markdown(report))
+
+    if threshold is not None and report.delta_actual_usd > threshold:
+        return 1
+    return EXIT_OK
+
+
 def _cmd_receipt_markdown(args: argparse.Namespace) -> int:
     from pathlib import Path  # noqa: PLC0415
 
@@ -652,6 +718,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
             print(f"evaluation failed: {exc}", file=sys.stderr)
             return EXIT_CONFIG
         return EXIT_OK
+    if command == "cost-diff":
+        return _cmd_cost_diff(args)
     if command == "check-config":
         return _cmd_check_config()
     if command == "run":
