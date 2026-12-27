@@ -264,7 +264,7 @@ class WorkspaceFencer:
             reason=reason,
         )
 
-    async def replace(  # noqa: PLR0911, PLR0915
+    async def replace(  # noqa: PLR0911, PLR0912, PLR0915
         self,
         old_operation_id: str,
         new_request: OperationRequest,
@@ -274,15 +274,23 @@ class WorkspaceFencer:
         duplicate_effects_harmful: bool,
     ) -> ReplaceResult:
         """Canonically lock, savepoint-wrap revoke-first epoch swap + pending op + admit."""
-        if not (
-            receiver_idempotency_valid
-            and stage_allows_replacement
-            and not duplicate_effects_harmful
-        ):
+        if receiver_idempotency_valid:
             return ReplaceResult(
                 status="escalated",
                 old_operation_id=old_operation_id,
-                reason="replace_preconditions_failed",
+                reason="use_reissue_for_idempotent_receiver",
+            )
+        if not stage_allows_replacement:
+            return ReplaceResult(
+                status="escalated",
+                old_operation_id=old_operation_id,
+                reason="stage_disallows_replacement",
+            )
+        if duplicate_effects_harmful:
+            return ReplaceResult(
+                status="escalated",
+                old_operation_id=old_operation_id,
+                reason="duplicate_effects_harmful",
             )
 
         async with self._conn_factory() as conn, conn.transaction():

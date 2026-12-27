@@ -657,12 +657,24 @@ def test_atomic_replace_savepoint_rollback_and_stale_late_completion() -> None:
                         (o1.operation_id,),
                     )
 
+                # Idempotent receiver must escalate (use reissue() instead of replace()).
+                idem_rep = await fencer.replace(
+                    o1.operation_id,
+                    _req(vk_id, op_seq=2, max_usd=Decimal("0.20000000"), idempotency_key="ik-idem"),
+                    receiver_idempotency_valid=True,
+                    stage_allows_replacement=True,
+                    duplicate_effects_harmful=False,
+                )
+                assert idem_rep.status == "escalated"
+                assert idem_rep.reason == "use_reissue_for_idempotent_receiver"
+                assert await _scalar(pool, "SELECT current_epoch_id FROM workspace_heads") == epoch1
+
                 # Denied replace ($0.60 already used, asking $0.60 > $1.00 cap)
                 # rolls back savepoint.
                 denied_rep = await fencer.replace(
                     o1.operation_id,
                     _req(vk_id, op_seq=2, max_usd=Decimal("0.60000000"), idempotency_key="ik-2"),
-                    receiver_idempotency_valid=True,
+                    receiver_idempotency_valid=False,
                     stage_allows_replacement=True,
                     duplicate_effects_harmful=False,
                 )
@@ -681,7 +693,7 @@ def test_atomic_replace_savepoint_rollback_and_stale_late_completion() -> None:
                 ok_rep = await fencer.replace(
                     o1.operation_id,
                     _req(vk_id, op_seq=2, max_usd=Decimal("0.20000000"), idempotency_key="ik-3"),
-                    receiver_idempotency_valid=True,
+                    receiver_idempotency_valid=False,
                     stage_allows_replacement=True,
                     duplicate_effects_harmful=False,
                 )
