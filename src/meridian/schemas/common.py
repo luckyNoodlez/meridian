@@ -28,9 +28,7 @@ OutcomeStatus = Literal[
 ]
 FinalProducer = Literal["none", "layer1_auto", "layer4", "layer4_repair_1", "layer4_repair_2"]
 ReconciliationStatus = Literal["reconciled", "estimated", "uncertain", "mock_zero", "none"]
-ReservationStatus = Literal[
-    "reserved", "executing", "reconciled", "uncertain", "released_unexecuted"
-]
+ReservationStatus = Literal["reserved", "executing", "reconciled", "uncertain", "released"]
 Confidence = Literal["high", "medium", "low"]
 RequirementStatus = Literal["acknowledged", "addressed", "independently_verified", "unresolved"]
 # Statuses a *model* may assign. "independently_verified" is reserved for

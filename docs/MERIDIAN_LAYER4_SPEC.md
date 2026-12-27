@@ -792,3 +792,15 @@ Implement strictly sequentially. Stop and verify each gate with actual command o
 | Gate 7 — CI & Security Hardening | .github/workflows/ci.yml (SHA-pinned [U33]), docs/REMEDIATION_MATRIX.md, pip-audit, gitleaks | All CI checks green without live API keys; >= 90% line + branch coverage on budgets, routing, guards, attempts; zero committed secrets; zero build-arg secrets; REMEDIATION_MATRIX.md links every closed defect to a passing test name. |
 | Gate 8 — Strategy Evaluation Harness | eval/strategies.py (single_pass, two_stage, four_tier), dataset.py, scoring.py, runner.py, seed_dataset.jsonl | Reproducible mock run verifies harness outputs Markdown table, dataset SHA-256, hard safety gate counts, and cost/latency columns with zero fabricated scores. (Live model benchmark [U36] awaits user keys & budget approval.) |
 Final Note to Claude: Begin at Gate 1. Do not invent LiteLLM/provider behavior, do not add Redis/LangGraph/OptiLLM/streaming, and do not mark any [U] item closed or any defect Tested until verified against the actual running environment.
+
+
+---
+
+## v4.1 Execution, Fencing & Policy Notes
+
+- **Session granularity:** Create a fresh model session per *stage*, not per tool-use turn, so prompt caching stays effective across turns within a stage.
+- **Single `reissue()` contract:** `SpendingGateway.reissue_dispatch()` re-sends strictly under the SAME `operation_id`, reservation, and `workspace_epoch`. Synchronous OpenAI/Anthropic calls lack submission idempotency keys, so provider-unknown sync calls remain `uncertain` unless an operator explicitly acknowledges a runbook override (`allow_sync_reissue_runbook=True`). Allocating a new `operation_id` and epoch belongs exclusively to `WorkspaceFencer.replace()`.
+- **External references:** `Meridian-v4-Amendments-Brief.md` and `Meridian-v4-Evidence-Appendix.md` are **not bundled** in this repository and should be treated as missing external references. Any third-party gateway reference (including `kishan0-07/LLM-Gateway`) is **unverified until pinned by exact commit SHA**.
+- **Degraded oracle mode:** When a repository has no held-out oracle tests, runs execute in `degraded_no_oracle` mode and verdicts are labeled `degraded_same_origin_review_required` (agent-authored tests are same-origin checks requiring human PR review).
+- **No self-assigned rubric scores:** Rubric score progressions are intentionally excluded from settled architectural decisions; only measured deterministic gate outputs and test results are reported.
+- **Open operator policy decision:** Weekend/off-hours SLA and unresolved-risk threshold for accumulated `uncertain_usd` require explicit human sign-off.

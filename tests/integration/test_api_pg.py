@@ -211,7 +211,7 @@ def test_uncertain_cost_then_operator_settles_it(
     run_row = run_async(_query(schema, "SELECT settled_usd, uncertain_usd FROM runs"))
     assert run_row == [(Decimal("0.00123"), booked - estimate)]
     actors = run_async(
-        _query(schema, "SELECT actor FROM budget_ledger_events WHERE to_status = 'reconciled'")
+        _query(schema, "SELECT actor FROM operation_ledger_events WHERE to_state = 'reconciled'")
     )
     assert actors == [("operator",)]
     run_async(_journal_ok(schema))

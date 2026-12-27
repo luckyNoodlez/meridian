@@ -41,15 +41,17 @@ _ZERO: Final = Decimal("0")
 DEFAULT_RESERVATION_TTL_S: Final = 120
 MIN_RESERVATION_TTL_S: Final = 120
 
-LedgerActor = Literal["worker", "reaper", "operator"]
+LedgerActor = Literal[
+    "worker", "gateway", "dispatcher", "reaper", "operator", "provider_reconciliation"
+]
 BudgetScope = Literal["daily", "caller", "run"]
 
 ALLOWED_TRANSITIONS: Final[dict[ReservationStatus, frozenset[ReservationStatus]]] = {
-    "reserved": frozenset({"executing", "released_unexecuted"}),
+    "reserved": frozenset({"executing", "released"}),
     "executing": frozenset({"reconciled", "uncertain"}),
     "uncertain": frozenset({"reconciled"}),  # operator-only (resolve_uncertain)
     "reconciled": frozenset(),
-    "released_unexecuted": frozenset(),
+    "released": frozenset(),
 }
 IN_FLIGHT: Final[frozenset[ReservationStatus]] = frozenset({"reserved", "executing"})
 
@@ -111,7 +113,7 @@ def transition_delta(
         return Delta(settled=actual, uncertain=-estimate)  # uncertain -> reconciled
     if target == "uncertain":
         return Delta(reserved=-estimate, uncertain=estimate)
-    if target == "released_unexecuted":
+    if target == "released":
         return Delta(reserved=-estimate)
     return Delta()  # reserved -> executing
 
@@ -206,9 +208,9 @@ class ReapResult:
 
 
 def reaper_target(status: ReservationStatus) -> ReservationStatus:
-    """Stale reserved -> released_unexecuted; stale executing -> uncertain (never refunded)."""
+    """Stale reserved -> released; stale executing -> uncertain (never refunded)."""
     if status == "reserved":
-        return "released_unexecuted"
+        return "released"
     if status == "executing":
         return "uncertain"
     raise ReservationStateError(status, "reaped")

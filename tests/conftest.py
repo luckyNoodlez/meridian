@@ -94,14 +94,26 @@ def socket_trap(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest)
     original_connect_ex = socket.socket.connect_ex
     original_socketpair = socket.socketpair
 
+    allowed_hosts = {"127.0.0.1", "::1", "localhost"}
+    if db_host:
+        allowed_hosts.add(db_host)
+
+    def _allowed(address: Any) -> bool:
+        return _in_socketpair() or (
+            postgres_test
+            and isinstance(address, tuple)
+            and bool(address)
+            and address[0] in allowed_hosts
+        )
+
     def guarded_connect(self: socket.socket, address: Any) -> None:
-        if _in_socketpair():
+        if _allowed(address):
             original_connect(self, address)
             return
         raise OutboundNetworkBlocked("network access blocked in MOCK_LLM=true: socket.connect")
 
     def guarded_connect_ex(self: socket.socket, address: Any) -> int:
-        if _in_socketpair():
+        if _allowed(address):
             return original_connect_ex(self, address)
         raise OutboundNetworkBlocked("network access blocked in MOCK_LLM=true: socket.connect_ex")
 

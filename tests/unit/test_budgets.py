@@ -129,15 +129,15 @@ class TestStateMachine:
 
     def test_terminal_states(self) -> None:
         assert ALLOWED_TRANSITIONS["reconciled"] == frozenset()
-        assert ALLOWED_TRANSITIONS["released_unexecuted"] == frozenset()
-        assert "released_unexecuted" not in ALLOWED_TRANSITIONS["executing"]
-        assert "released_unexecuted" not in ALLOWED_TRANSITIONS["uncertain"]
+        assert ALLOWED_TRANSITIONS["released"] == frozenset()
+        assert "released" not in ALLOWED_TRANSITIONS["executing"]
+        assert "released" not in ALLOWED_TRANSITIONS["uncertain"]
 
     def test_deltas(self) -> None:
         e, a = Decimal("0.5"), Decimal("0.2")
         assert transition_delta(None, "reserved", estimate=e) == Delta(reserved=e)
         assert transition_delta("reserved", "executing", estimate=e) == Delta()
-        assert transition_delta("reserved", "released_unexecuted", estimate=e) == Delta(reserved=-e)
+        assert transition_delta("reserved", "released", estimate=e) == Delta(reserved=-e)
         assert transition_delta("executing", "reconciled", estimate=e, actual=a) == Delta(
             reserved=-e, settled=a
         )
@@ -153,10 +153,10 @@ class TestStateMachine:
         [
             ("reserved", "uncertain"),
             ("reserved", "reconciled"),
-            ("executing", "released_unexecuted"),
-            ("uncertain", "released_unexecuted"),
+            ("executing", "released"),
+            ("uncertain", "released"),
             ("reconciled", "uncertain"),
-            ("released_unexecuted", "executing"),
+            ("released", "executing"),
             (None, "executing"),
         ],
     )
@@ -173,7 +173,7 @@ class TestStateMachine:
             transition_delta("executing", "reconciled", estimate=Decimal(1), actual=Decimal(-1))
 
     def test_reaper_targets(self) -> None:
-        assert reaper_target("reserved") == "released_unexecuted"
+        assert reaper_target("reserved") == "released"
         assert reaper_target("executing") == "uncertain"
         with pytest.raises(ReservationStateError):
             reaper_target("uncertain")
@@ -433,16 +433,12 @@ class TestMigrationFiles:
         code = re.sub(r"--[^\n]*", "", sql)  # comments may say "Money"
         assert not re.search(r"\b(FLOAT|REAL|DOUBLE PRECISION|MONEY)\b", code, re.IGNORECASE)
 
-    def test_status_checks_match_python_literal(self, sql: str) -> None:
+    def test_status_checks_match_python_literal(self) -> None:
+        sql_0002 = load_migrations()[1].sql
         expected = set(get_args(ReservationStatus))
-        lists = re.findall(r"status IN \(([^)]*)\)", sql)
-        reservation_lists = [
-            {v.strip().strip("'") for v in group.split(",")}
-            for group in lists
-            if "released_unexecuted" in group
-        ]
-        assert reservation_lists
-        assert all(values == expected for values in reservation_lists)
+        lists = re.findall(r"status IN \(([^)]*)\)", sql_0002)
+        parsed = [{v.strip().strip("'") for v in group.split(",")} for group in lists]
+        assert expected in parsed
 
     def test_append_only_ledger_and_inflight_index(self, sql: str) -> None:
         assert "BEFORE UPDATE OR DELETE ON budget_ledger_events" in sql

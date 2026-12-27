@@ -116,11 +116,11 @@ class ReservationPort(Protocol):
 
 
 _ALLOWED_TRANSITIONS: Final[dict[ReservationStatus, frozenset[ReservationStatus]]] = {
-    "reserved": frozenset({"executing", "released_unexecuted"}),
+    "reserved": frozenset({"executing", "released"}),
     "executing": frozenset({"reconciled", "uncertain"}),
     "reconciled": frozenset(),
     "uncertain": frozenset(),
-    "released_unexecuted": frozenset(),
+    "released": frozenset(),
 }
 
 
@@ -173,7 +173,7 @@ class ZeroCostReservations:
         self.reasons[reservation_id] = reason
 
     async def release_unexecuted(self, reservation_id: str, *, reason: str) -> None:
-        self._move(reservation_id, "released_unexecuted")
+        self._move(reservation_id, "released")
         self.reasons[reservation_id] = reason
 
 
