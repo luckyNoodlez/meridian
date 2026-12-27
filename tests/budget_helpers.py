@@ -217,7 +217,7 @@ async def sc_release_before_dispatch_restores_reserved(h: LedgerHarness) -> None
     await h.ledger.release_unexecuted(rid, reason="cancelled")
     record = await h.ledger.get_reservation(rid)
     assert record is not None
-    assert (record.status, record.reason) == ("released_unexecuted", "cancelled")
+    assert (record.status, record.reason) == ("released", "cancelled")
     all_equal(await counters(h, "run-1", day), (Z, Z, Z))
 
 
@@ -368,7 +368,7 @@ async def sc_reaper_releases_reserved_and_never_refunds_executing(h: LedgerHarne
         record = await h.ledger.get_reservation(rid)
         assert record is not None
         statuses.append(record.status)
-    assert statuses == ["released_unexecuted", "uncertain", "executing"]
+    assert statuses == ["released", "uncertain", "executing"]
     # reserved: only the fresh one; uncertain: the stale executing estimate stays booked.
     all_equal(await counters(h, "run-1", day), (EST, Z, EST))
     again = await h.ledger.reap_stale(ttl_s=120)

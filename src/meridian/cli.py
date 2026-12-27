@@ -359,7 +359,7 @@ def _cmd_reap(args: argparse.Namespace) -> int:
                 return EXIT_OK
             result = await reap_stale_reservations(db, ttl_s=args.ttl_seconds, limit=args.limit)
         print(
-            f"reaped (ttl={args.ttl_seconds}s): released_unexecuted={result.released_unexecuted} "
+            f"reaped (ttl={args.ttl_seconds}s): released={result.released_unexecuted} "
             f"uncertain={result.uncertain} skipped={result.skipped}"
         )
         if result.uncertain:

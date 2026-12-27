@@ -156,24 +156,25 @@ async def assert_journal_matches_counters(db: PostgresDatabase) -> None:
     checks = {
         "daily": (
             "SELECT count(*) FROM daily_budgets d FULL JOIN ("
-            " SELECT budget_date, sum(reserved_delta) r, sum(settled_delta) s,"
-            " sum(uncertain_delta) u FROM budget_ledger_events GROUP BY budget_date) e"
+            " SELECT budget_date, sum(reserved_delta) r, sum(reconciled_delta) s,"
+            " sum(uncertain_delta) u FROM operation_ledger_events GROUP BY budget_date) e"
             " USING (budget_date)"
             " WHERE (d.reserved_usd, d.settled_usd, d.uncertain_usd)"
             " IS DISTINCT FROM (coalesce(e.r, 0), coalesce(e.s, 0), coalesce(e.u, 0))"
         ),
         "caller": (
             "SELECT count(*) FROM caller_daily_budgets c FULL JOIN ("
-            " SELECT caller_id, budget_date, sum(reserved_delta) r, sum(settled_delta) s,"
-            " sum(uncertain_delta) u FROM budget_ledger_events GROUP BY caller_id, budget_date) e"
+            " SELECT caller_id, budget_date, sum(reserved_delta) r, sum(reconciled_delta) s,"
+            " sum(uncertain_delta) u FROM operation_ledger_events"
+            " GROUP BY caller_id, budget_date) e"
             " USING (caller_id, budget_date)"
             " WHERE (c.reserved_usd, c.settled_usd, c.uncertain_usd)"
             " IS DISTINCT FROM (coalesce(e.r, 0), coalesce(e.s, 0), coalesce(e.u, 0))"
         ),
         "run": (
             "SELECT count(*) FROM runs x LEFT JOIN ("
-            " SELECT run_id, sum(reserved_delta) r, sum(settled_delta) s,"
-            " sum(uncertain_delta) u FROM budget_ledger_events GROUP BY run_id) e USING (run_id)"
+            " SELECT run_id, sum(reserved_delta) r, sum(reconciled_delta) s,"
+            " sum(uncertain_delta) u FROM operation_ledger_events GROUP BY run_id) e USING (run_id)"
             " WHERE (x.reserved_usd, x.settled_usd, x.uncertain_usd)"
             " IS DISTINCT FROM (coalesce(e.r, 0), coalesce(e.s, 0), coalesce(e.u, 0))"
         ),
@@ -300,7 +301,7 @@ def test_mixed_workload_with_reaper_is_deadlock_free() -> None:
                 " (SELECT status, count(*) n FROM budget_reservations"
                 " WHERE attempt_id LIKE 'stale-%%' GROUP BY status) s",
             )
-            assert statuses == "released_unexecuted:4,uncertain:4"
+            assert statuses == "released:4,uncertain:4"
             await assert_journal_matches_counters(db)
 
     run_async(body())
@@ -335,12 +336,12 @@ def test_ledger_journal_is_append_only() -> None:
             await _reserve(h, "run-1", "att-1")
             async with db.connection() as conn:
                 for statement in (
-                    "UPDATE budget_ledger_events SET reserved_delta = 0",
-                    "DELETE FROM budget_ledger_events",
+                    "UPDATE operation_ledger_events SET reserved_delta = 0",
+                    "DELETE FROM operation_ledger_events",
                 ):
                     with pytest.raises(psycopg.errors.RestrictViolation):
                         await conn.execute(statement)
-            assert await scalar(db, "SELECT count(*) FROM budget_ledger_events") == 1
+            assert await scalar(db, "SELECT count(*) FROM operation_ledger_events") == 1
 
     run_async(body())
 
@@ -368,7 +369,7 @@ def test_migrations_are_idempotent_checksummed_and_concurrency_safe() -> None:
         async with fresh_schema() as (db, schema):
             again = await migrate(db)
             assert again.applied == ()
-            assert again.already_applied == ("0001_initial.sql",)
+            assert again.already_applied == ("0001_initial.sql", "0002_operations.sql")
             original = load_migrations()[0]
             edited = Migration(original.version, original.name, original.sql + "\n-- edit\n")
             with pytest.raises(MigrationError, match="changed after it was applied"):
@@ -383,7 +384,7 @@ def test_migrations_are_idempotent_checksummed_and_concurrency_safe() -> None:
                     for _ in range(2)
                 ]
                 reports = await asyncio.gather(*(migrate(d) for d in dbs))
-                assert sorted(len(r.applied) for r in reports) == [0, 1]
+                assert sorted(len(r.applied) for r in reports) == [0, 2]
                 for d in dbs:
                     await d.close()
             finally:
@@ -502,7 +503,7 @@ def test_cancel_before_dispatch_releases(config: AppConfig) -> None:
                 await task
             assert client.calls == []
             status, reason, _ = await _only_reservation(db)
-            assert (status, reason) == ("released_unexecuted", "cancelled")
+            assert (status, reason) == ("released", "cancelled")
             assert await scalar(db, "SELECT reserved_usd + uncertain_usd FROM runs") == Z
             await assert_journal_matches_counters(db)
 
@@ -632,9 +633,9 @@ def test_cli_migrate_and_reaper_after_worker_crash(
     try:
         _cli_env(monkeypatch, schema)
         assert main(["migrate", "--dry-run"]) == EXIT_OK
-        assert "pending: 0001_initial.sql" in capsys.readouterr().out
+        assert "pending: 0001_initial.sql, 0002_operations.sql" in capsys.readouterr().out
         assert main(["migrate"]) == EXIT_OK
-        assert "applied: 0001_initial.sql" in capsys.readouterr().out
+        assert "applied: 0001_initial.sql, 0002_operations.sql" in capsys.readouterr().out
         assert main(["migrate"]) == EXIT_OK
         assert "up to date" in capsys.readouterr().out
         executing, never_sent = run_async(_crash_after_executing(schema))
@@ -642,13 +643,13 @@ def test_cli_migrate_and_reaper_after_worker_crash(
         assert "reserved=1 executing=1" in capsys.readouterr().out
         assert main(["reap-reservations"]) == EXIT_OK
         captured = capsys.readouterr()
-        assert "released_unexecuted=1 uncertain=1 skipped=0" in captured.out
+        assert "released=1 uncertain=1 skipped=0" in captured.out
         assert "never refunded" in captured.err
         statuses, reserved, uncertain = run_async(_statuses(schema))
-        assert statuses == {executing: "uncertain", never_sent: "released_unexecuted"}
+        assert statuses == {executing: "uncertain", never_sent: "released"}
         assert (reserved, uncertain) == (Z, EST)  # estimate stays booked: never refunded
         assert main(["reap-reservations"]) == EXIT_OK
-        assert "released_unexecuted=0 uncertain=0" in capsys.readouterr().out
+        assert "released=0 uncertain=0" in capsys.readouterr().out
     finally:
         run_async(_admin_schema(schema, drop=True))
 

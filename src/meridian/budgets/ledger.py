@@ -164,7 +164,7 @@ class InMemoryLedger:
                 (
                     r.estimate_usd
                     for r in self._reservations.values()
-                    if r.run_id == run_id and r.status != "released_unexecuted"
+                    if r.run_id == run_id and r.status != "released"
                 ),
                 _ZERO,
             )
@@ -252,7 +252,7 @@ class InMemoryLedger:
         await self._transition(reservation_id, "uncertain", reason=reason, actor="worker")
 
     async def release_unexecuted(self, reservation_id: str, *, reason: str) -> None:
-        await self._transition(reservation_id, "released_unexecuted", reason=reason, actor="worker")
+        await self._transition(reservation_id, "released", reason=reason, actor="worker")
 
     async def resolve_uncertain(
         self, reservation_id: str, *, actual_usd: Decimal, reason: str

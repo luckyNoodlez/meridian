@@ -37,6 +37,14 @@ from meridian.schemas.responses import (
     NodeEvent,
     PipelineResponse,
 )
+from meridian.schemas.v4 import (
+    FinancialEvent,
+    ReceiptOperation,
+    RunManifest,
+    RunReceipt,
+    StageContract,
+    TypedVerdict,
+)
 
 __all__ = [
     "AttemptRecord",
@@ -49,6 +57,7 @@ __all__ = [
     "ErrorCode",
     "ErrorEnvelope",
     "FinalProducer",
+    "FinancialEvent",
     "Layer1Output",
     "Layer2Output",
     "Layer3Output",
@@ -60,6 +69,7 @@ __all__ = [
     "OutcomeStatus",
     "PipelineRequest",
     "PipelineResponse",
+    "ReceiptOperation",
     "ReconciliationStatus",
     "RequestMode",
     "RequirementItem",
@@ -67,8 +77,12 @@ __all__ = [
     "ReservationStatus",
     "RiskItem",
     "RiskStatusUpdate",
+    "RunManifest",
+    "RunReceipt",
     "SourceRef",
+    "StageContract",
     "StrictBaseModel",
     "TierName",
+    "TypedVerdict",
     "sha256_hex",
 ]

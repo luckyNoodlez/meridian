@@ -18,7 +18,7 @@ Three pieces share one ``PostgresDatabase`` (an ``AsyncConnectionPool``):
   atomic run + Idempotency-Key claim, telemetry rows).
 * ``reap_stale_reservations`` backs ``meridian reap-reservations``.
 
-Every counter movement also appends one row to ``budget_ledger_events``
+Every counter movement also appends one row to ``operation_ledger_events``
 (append-only, enforced by a trigger), in the same transaction.
 
 Errors: database failures surface as ``DependencyUnavailableError`` before a
@@ -318,23 +318,23 @@ async def _append_event(
     conn: Conn,
     *,
     record: ReservationRecord,
-    from_status: ReservationStatus | None,
-    to_status: ReservationStatus,
+    from_state: ReservationStatus | None,
+    to_state: ReservationStatus,
     delta: Delta,
     actor: LedgerActor,
     reason: str | None,
 ) -> None:
     await conn.execute(
-        "INSERT INTO budget_ledger_events (reservation_id, run_id, caller_id, budget_date,"
-        " from_status, to_status, reserved_delta, settled_delta, uncertain_delta, actor, reason)"
+        "INSERT INTO operation_ledger_events (reservation_id, run_id, caller_id, budget_date,"
+        " from_state, to_state, reserved_delta, reconciled_delta, uncertain_delta, actor, reason)"
         " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             record.reservation_id,
             record.run_id,
             record.caller_id,
             record.budget_date,
-            from_status,
-            to_status,
+            from_state,
+            to_state,
             delta.reserved,
             delta.settled,
             delta.uncertain,
@@ -414,11 +414,12 @@ async def _settle(
                 delta=delta,
             )
             await conn.execute(
-                "UPDATE budget_reservations SET status = %s, actual_usd = %s,"
+                "UPDATE budget_reservations SET status = %s, actual_usd = %s, uncertain_usd = %s,"
                 " reason = COALESCE(%s, reason), updated_at = now() WHERE reservation_id = %s",
                 (
                     target,
-                    actual if target == "reconciled" else record.actual_usd,
+                    actual if target == "reconciled" else None,
+                    record.estimate_usd if target == "uncertain" else None,
                     reason,
                     reservation_id,
                 ),
@@ -426,8 +427,8 @@ async def _settle(
             await _append_event(
                 conn,
                 record=record,
-                from_status=current,
-                to_status=target,
+                from_state=current,
+                to_state=target,
                 delta=delta,
                 actor=actor,
                 reason=reason,
@@ -472,7 +473,7 @@ async def reap_stale_reservations(
 ) -> ReapResult:
     """Resolve in-flight reservations older than ``ttl_s`` (spec 6.2 reaper).
 
-    stale ``reserved``  -> ``released_unexecuted`` (never dispatched: refund estimate)
+    stale ``reserved``  -> ``released`` (never dispatched: refund estimate)
     stale ``executing`` -> ``uncertain`` (may have been billed: estimate stays
     booked; NEVER refunded). Each row is settled in its own short transaction
     with the staleness and status re-checked under lock, so a row that a worker
@@ -607,8 +608,9 @@ class PostgresLedger:
             try:
                 await conn.execute(
                     "INSERT INTO budget_reservations (reservation_id, run_id, attempt_id,"
-                    " caller_id, budget_date, tier, alias, estimate_usd, status)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'reserved')",
+                    " caller_id, budget_date, tier, alias, estimate_usd, max_usd,"
+                    " is_legacy, status)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, true, 'reserved')",
                     (
                         reservation_id,
                         run_id,
@@ -617,6 +619,7 @@ class PostgresLedger:
                         budget_date,
                         tier,
                         alias,
+                        estimate,
                         estimate,
                     ),
                 )
@@ -636,8 +639,8 @@ class PostgresLedger:
             await _append_event(
                 conn,
                 record=_reservation(row),
-                from_status=None,
-                to_status="reserved",
+                from_state=None,
+                to_state="reserved",
                 delta=delta,
                 actor="worker",
                 reason=None,
@@ -697,8 +700,8 @@ class PostgresLedger:
                 await _append_event(
                     conn,
                     record=record,
-                    from_status="reserved",
-                    to_status="executing",
+                    from_state="reserved",
+                    to_state="executing",
                     delta=Delta(),
                     actor="worker",
                     reason=None,
@@ -724,10 +727,10 @@ class PostgresLedger:
         await _settle(
             self._db,
             reservation_id,
-            "released_unexecuted",
+            "released",
             actor="worker",
             reason=reason,
-            require_from=frozenset({"reserved", "released_unexecuted"}),
+            require_from=frozenset({"reserved", "released"}),
         )
 
     async def resolve_uncertain(
@@ -796,7 +799,7 @@ class PostgresLedger:
                 conn,
                 "SELECT r.reserved_usd, r.settled_usd, r.uncertain_usd, r.budget_overrun,"
                 " COALESCE((SELECT sum(b.estimate_usd) FROM budget_reservations b"
-                "  WHERE b.run_id = r.run_id AND b.status <> 'released_unexecuted'), 0)"
+                "  WHERE b.run_id = r.run_id AND b.status <> 'released'), 0)"
                 " FROM runs r WHERE r.run_id = %s",
                 (run_id,),
             )
@@ -861,7 +864,7 @@ async def resolve_uncertain_reservation(
 
     The estimate leaves ``uncertain_usd`` and ``actual_usd`` is added to
     ``settled_usd`` on the daily, caller and run rows, in the canonical lock
-    order, with one ``budget_ledger_events`` row (actor ``operator``). Any other
+    order, with one ``operation_ledger_events`` row (actor ``operator``). Any other
     current status raises ``ReservationStateError``; nothing is changed.
     """
     if not isinstance(actual_usd, Decimal) or not actual_usd.is_finite() or actual_usd < 0:

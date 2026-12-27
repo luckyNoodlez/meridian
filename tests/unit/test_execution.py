@@ -744,7 +744,7 @@ class TestSettlementAndCancellation:
         record = h.records[0]
         assert record.status == "cancelled"
         assert record.cost_source == ("estimated" if live else "mock")
-        assert reservations.states[record.reservation_id] == "released_unexecuted"
+        assert reservations.states[record.reservation_id] == "released"
 
     def test_reservation_state_machine(self) -> None:
         reservations = ZeroCostReservations()

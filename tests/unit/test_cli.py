@@ -253,7 +253,7 @@ def test_reap_outputs_dry_run_uncertain_note_and_error(
 
     assert main(["reap-reservations"]) == EXIT_OK
     captured = capsys.readouterr()
-    assert "released_unexecuted=2 uncertain=1 skipped=3" in captured.out
+    assert "released=2 uncertain=1 skipped=3" in captured.out
     assert "never refunded" in captured.err
 
     async def fake_reap_clean(*_args: Any, **_kwargs: Any) -> ReapResult:
@@ -262,7 +262,7 @@ def test_reap_outputs_dry_run_uncertain_note_and_error(
     monkeypatch.setattr(pg_mod, "reap_stale_reservations", fake_reap_clean)
     assert main(["reap-reservations"]) == EXIT_OK
     clean_captured = capsys.readouterr()
-    assert "released_unexecuted=1 uncertain=0 skipped=0" in clean_captured.out
+    assert "released=1 uncertain=0 skipped=0" in clean_captured.out
     assert clean_captured.err == ""
 
     async def db_down(*_args: Any, **_kwargs: Any) -> ReapResult:
