@@ -715,3 +715,137 @@ def test_atomic_replace_savepoint_rollback_and_stale_late_completion() -> None:
                 )
 
     run_async(body())
+
+
+# --------------------------------------------------------------------------- 5.2
+def test_crash_before_dispatch_reaper_releases() -> None:
+    """5.2: reserved op whose admission lease expired without dispatch is released."""
+
+    async def body() -> None:
+        async with pg_schema_env() as (pool, _dsn_val, _schema):
+            vk_id = await _seed_base(pool, daily_cap=Decimal("1.00"))
+            gateway = SpendingGateway(pool.connection, {})
+            reaper = Reaper(pool.connection)
+
+            adm = await gateway.admit(_req(vk_id, op_seq=1, max_usd=Decimal("0.20000000")))
+            assert adm.status == "admitted"
+            assert adm.operation_status == "reserved"
+
+            async with pool.connection() as conn, conn.transaction():
+                await conn.execute(
+                    "UPDATE budget_reservations"
+                    " SET admission_lease_expires_at = now() - interval '5 minutes'"
+                    " WHERE operation_id = %s",
+                    (adm.operation_id,),
+                )
+
+            report = await reaper.run_once()
+            assert adm.operation_id in report.released_ids
+            assert report.quarantined_ids == []
+
+            assert (
+                await _scalar(
+                    pool,
+                    "SELECT status FROM operations WHERE operation_id = %s",
+                    (adm.operation_id,),
+                )
+                == "released"
+            )
+            assert (
+                await _scalar(
+                    pool,
+                    "SELECT finalized_at IS NOT NULL FROM operations WHERE operation_id = %s",
+                    (adm.operation_id,),
+                )
+                is True
+            )
+            assert await _scalar(
+                pool,
+                "SELECT reserved_usd FROM exposure_projections"
+                " WHERE scope_id = %s AND window_kind = 'daily'",
+                (f"vk:{vk_id}",),
+            ) == Decimal("0")
+
+    run_async(body())
+
+
+# --------------------------------------------------------------------------- 5.3
+def test_acceptance_before_lost_reply_stays_uncertain() -> None:
+    """5.3: executing op whose reply is lost stays uncertain with full max_usd."""
+
+    async def body() -> None:
+        async with pg_schema_env() as (pool, _dsn_val, _schema):
+            vk_id = await _seed_base(pool, daily_cap=Decimal("1.00"))
+            gateway = SpendingGateway(pool.connection, {})
+
+            adm = await gateway.admit(_req(vk_id, op_seq=1, max_usd=Decimal("0.25000000")))
+            assert adm.status == "admitted"
+            await gateway.claim_executing(adm.operation_id)
+
+            await gateway.mark_uncertain(adm.operation_id, reason="lost_reply_after_send")
+
+            assert (
+                await _scalar(
+                    pool,
+                    "SELECT status FROM operations WHERE operation_id = %s",
+                    (adm.operation_id,),
+                )
+                == "uncertain"
+            )
+            assert (
+                await _scalar(
+                    pool,
+                    "SELECT finalized_at IS NULL FROM operations WHERE operation_id = %s",
+                    (adm.operation_id,),
+                )
+                is True
+            )
+            assert await _scalar(
+                pool,
+                "SELECT uncertain_usd FROM budget_reservations WHERE operation_id = %s",
+                (adm.operation_id,),
+            ) == Decimal("0.25000000")
+            assert await _scalar(
+                pool,
+                "SELECT uncertain_usd FROM exposure_projections"
+                " WHERE scope_id = %s AND window_kind = 'daily'",
+                (f"vk:{vk_id}",),
+            ) == Decimal("0.25000000")
+
+    run_async(body())
+
+
+# --------------------------------------------------------------------------- 5.4
+def test_duplicate_admission_returns_stored_disposition_no_double_reserve() -> None:
+    """5.4: duplicate admit() with same identity does not double-reserve."""
+
+    async def body() -> None:
+        async with pg_schema_env() as (pool, _dsn_val, _schema):
+            vk_id = await _seed_base(pool, daily_cap=Decimal("1.00"))
+            gateway = SpendingGateway(pool.connection, {})
+
+            req = _req(vk_id, op_seq=1, max_usd=Decimal("0.20000000"))
+            first = await gateway.admit(req)
+            assert first.status == "admitted"
+
+            second = await gateway.admit(req)
+            assert second.operation_id == first.operation_id
+            assert second.operation_status == "reserved"
+            assert second.status != "denied"
+
+            assert (
+                await _scalar(
+                    pool,
+                    "SELECT count(*) FROM budget_reservations WHERE operation_id = %s",
+                    (first.operation_id,),
+                )
+                == 1
+            )
+            assert await _scalar(
+                pool,
+                "SELECT reserved_usd FROM exposure_projections"
+                " WHERE scope_id = %s AND window_kind = 'daily'",
+                (f"vk:{vk_id}",),
+            ) == Decimal("0.20000000")
+
+    run_async(body())
