@@ -45,6 +45,24 @@ From `uv run meridian --help`:
   - `--dataset DATASET` (default `eval/seed_dataset.jsonl`), `--format {markdown,json}` (default `markdown`)
 - `check-config` — Validate environment + `config/*.yaml` and print a secret-free summary.
 
+## Offline Verification & Observability CLI
+
+Meridian provides three offline-first commands (no database or API keys required) for generating and verifying tamper-evident `RunReceipt` JSON files:
+
+```powershell
+# 1. Generate a deterministic chaos scenario receipt (cap denial, overcharge halt,
+#    reaper quarantine as uncertain_usd, stale-epoch publication refusal)
+uv run meridian demo chaos --output chaos_receipt.json
+
+# 2. Offline-verify a RunReceipt's canonical SHA-256 hash (constant-time check)
+uv run meridian verify chaos_receipt.json
+uv run meridian verify chaos_receipt.json --json
+
+# 3. Wrap an arbitrary command, preserve its exit code, and emit a signed receipt
+uv run meridian wrap --run-id local-1 --receipt wrap_receipt.json -- python -c "print('ok')"
+uv run meridian verify wrap_receipt.json
+```
+
 ## Mock Evaluation Demo
 
 ```powershell
