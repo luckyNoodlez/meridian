@@ -759,15 +759,12 @@ def test_crash_before_dispatch_reaper_releases() -> None:
                 )
                 is True
             )
-            assert (
-                await _scalar(
-                    pool,
-                    "SELECT reserved_usd FROM exposure_projections"
-                    " WHERE scope_id = %s AND window_kind = 'daily'",
-                    (f"vk:{vk_id}",),
-                )
-                == Decimal("0")
-            )
+            assert await _scalar(
+                pool,
+                "SELECT reserved_usd FROM exposure_projections"
+                " WHERE scope_id = %s AND window_kind = 'daily'",
+                (f"vk:{vk_id}",),
+            ) == Decimal("0")
 
     run_async(body())
 
@@ -803,23 +800,17 @@ def test_acceptance_before_lost_reply_stays_uncertain() -> None:
                 )
                 is True
             )
-            assert (
-                await _scalar(
-                    pool,
-                    "SELECT uncertain_usd FROM budget_reservations WHERE operation_id = %s",
-                    (adm.operation_id,),
-                )
-                == Decimal("0.25000000")
-            )
-            assert (
-                await _scalar(
-                    pool,
-                    "SELECT uncertain_usd FROM exposure_projections"
-                    " WHERE scope_id = %s AND window_kind = 'daily'",
-                    (f"vk:{vk_id}",),
-                )
-                == Decimal("0.25000000")
-            )
+            assert await _scalar(
+                pool,
+                "SELECT uncertain_usd FROM budget_reservations WHERE operation_id = %s",
+                (adm.operation_id,),
+            ) == Decimal("0.25000000")
+            assert await _scalar(
+                pool,
+                "SELECT uncertain_usd FROM exposure_projections"
+                " WHERE scope_id = %s AND window_kind = 'daily'",
+                (f"vk:{vk_id}",),
+            ) == Decimal("0.25000000")
 
     run_async(body())
 
@@ -850,14 +841,11 @@ def test_duplicate_admission_returns_stored_disposition_no_double_reserve() -> N
                 )
                 == 1
             )
-            assert (
-                await _scalar(
-                    pool,
-                    "SELECT reserved_usd FROM exposure_projections"
-                    " WHERE scope_id = %s AND window_kind = 'daily'",
-                    (f"vk:{vk_id}",),
-                )
-                == Decimal("0.20000000")
-            )
+            assert await _scalar(
+                pool,
+                "SELECT reserved_usd FROM exposure_projections"
+                " WHERE scope_id = %s AND window_kind = 'daily'",
+                (f"vk:{vk_id}",),
+            ) == Decimal("0.20000000")
 
     run_async(body())
