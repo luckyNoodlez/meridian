@@ -478,7 +478,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
     expected = receipt.compute_receipt_hash()
     provided = receipt.receipt_hash
-    valid = bool(provided) and hmac.compare_digest(provided, expected)
+    valid = provided is not None and bool(provided) and hmac.compare_digest(provided, expected)
 
     payload = {
         "valid": valid,
