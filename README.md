@@ -61,6 +61,10 @@ uv run meridian verify chaos_receipt.json --json
 # 3. Wrap an arbitrary command, preserve its exit code, and emit a signed receipt
 uv run meridian wrap --run-id local-1 --receipt wrap_receipt.json -- python -c "print('ok')"
 uv run meridian verify wrap_receipt.json
+# 4. Compare actual and reserved USD cost between two receipts (offline, Decimal-exact)
+uv run meridian cost-diff base_receipt.json head_receipt.json
+uv run meridian cost-diff base_receipt.json head_receipt.json --format json
+uv run meridian cost-diff base_receipt.json head_receipt.json --fail-over-usd 0.10
 ```
 
 See [docs/VERIFY_JSON_SCHEMA.md](docs/VERIFY_JSON_SCHEMA.md) for the exact `verify --json` payload, exit codes, and `wrap` exit-code semantics (non-zero exits record `status="released"` / `denial_reason="exit_code_<N>"` and do **not** claim "proven never dispatched" without egress interception).
