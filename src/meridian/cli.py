@@ -213,6 +213,12 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915
     wrap.add_argument("--receipt", help="Optional path to write the signed RunReceipt JSON file.")
     wrap.add_argument("--json", action="store_true", help="Print the full RunReceipt JSON.")
     wrap.add_argument(
+        "--egress",
+        choices=("off", "block"),
+        default="off",
+        help="Outbound egress mode for proxy-aware clients (off or block).",
+    )
+    wrap.add_argument(
         "wrapped_command",
         nargs="+",
         metavar="COMMAND",
@@ -613,6 +619,7 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
             run_id=args.run_id,
             manifest_revision=args.manifest_revision,
             stage_id=args.stage_id,
+            egress_mode=args.egress,
             receipt_path=receipt_path,
         )
     except OSError as exc:
