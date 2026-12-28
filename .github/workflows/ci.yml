@@ -55,3 +55,43 @@ jobs:
           MOCK_LLM: "true"
           MERIDIAN_TEST_DATABASE_URL: postgresql://meridian:meridian_ci_test_password@127.0.0.1:5432/meridian
           DATABASE_URL: postgresql://meridian:meridian_ci_test_password@127.0.0.1:5432/meridian
+
+  pr-receipt:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Generate smoke receipts and run cost-diff gate
+        run: |
+          uv run meridian wrap --run-id ci-base --receipt "$RUNNER_TEMP/base.json" -- python -c "print('ok')"
+          uv run meridian wrap --run-id ci-head --egress block --receipt "$RUNNER_TEMP/head.json" -- python -c "print('ok')"
+          uv run meridian verify "$RUNNER_TEMP/head.json" --json
+          uv run meridian cost-diff "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json" --fail-over-usd 0.00 > "$RUNNER_TEMP/cost_diff.md"
+          uv run meridian receipt markdown --github-comment "$RUNNER_TEMP/head.json" > "$RUNNER_TEMP/pr_comment.md"
+          {
+            cat "$RUNNER_TEMP/pr_comment.md"
+            echo ""
+            cat "$RUNNER_TEMP/cost_diff.md"
+          } > "$RUNNER_TEMP/body.md"
+      - name: Post or update PR receipt comment
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          marker="<!-- meridian-receipt -->"
+          if grep -q "meridian" "$RUNNER_TEMP/pr_comment.md"; then
+            existing=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n1 || true)
+            if [ -n "$existing" ]; then
+              gh api --method PATCH "repos/${{ github.repository }}/issues/comments/${existing}" -F body=@"$RUNNER_TEMP/body.md"
+            else
+              gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/body.md"
+            fi
+          fi
