@@ -43,11 +43,12 @@
 - `1`: Receipt parsed successfully, but `receipt_hash` is missing or does not match `expected_hash` (`valid: false`).
 - `EXIT_CONFIG`: File could not be read or JSON failed `RunReceipt` validation (error printed to `stderr`, no JSON payload emitted).
 
-## `meridian wrap` Exit-Code Semantics
+## `meridian wrap` Exit-Code & Egress Semantics
 
-When running `meridian wrap -- <command>`, the subprocess exit code is preserved and recorded on the single `tool` operation:
+When running `meridian wrap [--egress {off,block}] -- <command>`, the subprocess exit code is preserved and recorded on the single `tool` operation with the following precedence:
 
-- Exit code `0`: `status="reconciled"`, `denial_reason=null`.
-- Non-zero exit code `N`: `status="released"`, `denial_reason="exit_code_<N>"`.
+- Non-zero exit code `N` (regardless of blocked requests): `status="released"`, `denial_reason="exit_code_<N>"`.
+- Exit code `0` with `--egress block` and `K > 0` intercepted requests: `status="denied"`, `denial_reason="egress_blocked_<K>"`.
+- Exit code `0` with no intercepted requests: `status="reconciled"`, `denial_reason=null`.
 
-> **Note:** For `meridian wrap`, `status="released"` records the wrapped subprocess non-zero exit code only. It does **not** claim "proven never dispatched" until real egress interception is wired.
+> **Note:** `--egress block` runs a loopback HTTP/CONNECT proxy that returns `403 Forbidden` and sets `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` (upper and lower case) plus empty `NO_PROXY`. This covers proxy-aware HTTP clients (`urllib`, `requests`, `httpx`, `curl`, etc.) **only**—it does not block raw sockets or processes that ignore proxy environment variables.
