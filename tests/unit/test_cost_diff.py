@@ -112,3 +112,16 @@ def test_cli_cost_diff_invalid_inputs(tmp_path: Path) -> None:
     bad_thresh = tmp_path / "base.json"
     bad_thresh.write_text(_receipt("b", []).model_dump_json(), encoding="utf-8")
     assert main(["cost-diff", str(bad_thresh), str(bad_thresh), "--fail-over-usd", "abc"]) != 0
+
+
+def test_compute_cost_diff_zero_base_and_empty_stages() -> None:
+    empty_base = _receipt("empty-b", [])
+    empty_head = _receipt("empty-h", [])
+    report = compute_cost_diff(empty_base, empty_head)
+    assert report.delta_pct is None
+    assert report.stages == ()
+    md = format_cost_diff_markdown(report)
+    assert "n/a" in md
+    assert "| Stage |" not in md
+    parsed = json.loads(format_cost_diff_json(report))
+    assert parsed["delta_pct"] is None
