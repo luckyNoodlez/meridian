@@ -1,0 +1,117 @@
+name: "Meridian Cost Comment"
+description: "Offline RunReceipt verify + Decimal-exact cost-diff PR comment (no PostgreSQL required)."
+
+# Scope note: verifies and diffs user-supplied or smoke RunReceipt JSON artifacts
+# completely offline. Fork pull requests skip PR comment posting cleanly while
+# still running verification and optional fail-over-usd enforcement.
+inputs:
+  base-receipt:
+    description: "Path to the baseline RunReceipt JSON file."
+    required: true
+  head-receipt:
+    description: "Path to the candidate/head RunReceipt JSON file."
+    required: true
+  fail-over-usd:
+    description: "Optional Decimal USD threshold; fail the step if delta_actual_usd exceeds it."
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Verify receipts and compute cost diff
+      shell: bash
+      env:
+        BASE_RECEIPT: ${{ inputs.base-receipt }}
+        HEAD_RECEIPT: ${{ inputs.head-receipt }}
+        FAIL_OVER_USD: ${{ inputs.fail-over-usd }}
+      run: |
+        set -euo pipefail
+
+        if command -v meridian >/dev/null 2>&1; then
+          MERIDIAN_CMD="meridian"
+        elif command -v uv >/dev/null 2>&1; then
+          MERIDIAN_CMD="uv run meridian"
+        else
+          echo "::error::meridian CLI not found (install meridian-pipeline or uv)."
+          exit 1
+        fi
+
+        verify_status="VALID"
+        if ! $MERIDIAN_CMD verify "$HEAD_RECEIPT" --json > "$RUNNER_TEMP/meridian_verify.json"; then
+          verify_status="INVALID"
+        fi
+
+        diff_args=("$BASE_RECEIPT" "$HEAD_RECEIPT" "--format" "json")
+        if [ -n "$FAIL_OVER_USD" ]; then
+          diff_args+=("--fail-over-usd" "$FAIL_OVER_USD")
+        fi
+
+        diff_exit=0
+        $MERIDIAN_CMD cost-diff "${diff_args[@]}" > "$RUNNER_TEMP/meridian_cost_diff.json" || diff_exit=$?
+        $MERIDIAN_CMD cost-diff "$BASE_RECEIPT" "$HEAD_RECEIPT" --format markdown > "$RUNNER_TEMP/meridian_cost_diff.md" || true
+
+        VERIFY_STATUS="$verify_status" python3 - <<'PY' > "$RUNNER_TEMP/meridian_pr_comment.md"
+        import json
+        import os
+        from decimal import Decimal
+        from pathlib import Path
+
+        runner_temp = Path(os.environ["RUNNER_TEMP"])
+        head_path = Path(os.environ["HEAD_RECEIPT"])
+        verify_status = os.environ["VERIFY_STATUS"]
+
+        head = json.loads(head_path.read_text(encoding="utf-8"))
+        diff = json.loads((runner_temp / "meridian_cost_diff.json").read_text(encoding="utf-8"))
+        diff_md = (runner_temp / "meridian_cost_diff.md").read_text(encoding="utf-8").strip()
+
+        uncertain_usd = sum(
+            (Decimal(str(ev.get("uncertain_delta", "0"))) for ev in head.get("events", [])),
+            start=Decimal("0.00000000"),
+        )
+        total_spend = diff.get("head_actual_usd", "0.00000000")
+        delta_actual = diff.get("delta_actual_usd", "0.00000000")
+        delta_pct = diff.get("delta_pct")
+        pct_text = f" ({delta_pct}%)" if delta_pct is not None else ""
+
+        lines = [
+            "<!-- meridian-cost-comment -->",
+            "### Meridian Cost Diff",
+            "",
+            f"- **Total spend:** `${total_spend}` | **Delta:** `{delta_actual}` USD{pct_text} | **Uncertain:** `${uncertain_usd:.8f}`",
+            f"- **Offline verify:** **{verify_status}**",
+            "",
+            diff_md,
+            "",
+            "_Posted offline (no PostgreSQL; user-supplied/smoke receipts) via `uses: luckyNoodlez/meridian@v0.1.1`._",
+        ]
+        print("\n".join(lines))
+        PY
+
+        echo "meridian_verify_status=$verify_status" >> "$GITHUB_ENV"
+        if [ "$verify_status" != "VALID" ]; then
+          echo "::error::Offline receipt verification failed for $HEAD_RECEIPT"
+          exit 1
+        fi
+        if [ "$diff_exit" -ne 0 ]; then
+          echo "::error::cost-diff exited with status $diff_exit"
+          exit "$diff_exit"
+        fi
+
+    - name: Post or update sticky PR comment (same-repo PRs only)
+      if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        marker="<!-- meridian-cost-comment -->"
+        existing=$(gh api "repos/${{ github.repository }}/issues/${PR_NUMBER}/comments" \
+          --jq ".[] | select(.body | contains(\"${marker}\")) | .id" | head -n1 || true)
+        if [ -n "$existing" ]; then
+          gh api --method PATCH "repos/${{ github.repository }}/issues/comments/${existing}" \
+            -F body=@"$RUNNER_TEMP/meridian_pr_comment.md"
+        else
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/meridian_pr_comment.md"
+        fi
