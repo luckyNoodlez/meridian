@@ -20,6 +20,15 @@ Core guarantees:
 - **Reliability:** Atomic `Idempotency-Key` claim/replay/409 conflict checks, single retry owner (`AttemptRunner`), per-alias circuit breakers, and strict deadlines.
 - **Offline safety:** `MOCK_LLM=true` is strictly zero-network (`MockClient` + `MockStore` + `$0` reservations, enforced by a socket/libpq trap in tests).
 
+## Guards Layer
+
+Deterministic input and output guards (`src/meridian/guards/`) run on every pipeline call before and after model execution:
+
+- **Unicode sanitization:** Strips unsafe/invisible control and bidi spoofing characters and normalizes text to NFC before hashing and ledger registration.
+- **Prompt-injection defense:** Detects injection signals, role-tag spoofing, routing hijack phrasing, and base64-encoded instructions; models receive no tools, files, env vars, or routing authority.
+- **Nonce protection:** Every untrusted data block (task, sources, prior layer draft/critique/blueprint) is framed with a fresh per-call 128-bit CSPRNG boundary nonce (`secrets.token_hex(16)`) so payloads cannot forge closing delimiters.
+- **Secret scrubbing:** High-confidence credential detectors (provider API keys, AWS/GitHub/Slack/Stripe tokens, JWTs, auth headers, private keys, password URLs) redact inputs/logs/receipts and block leaked secrets in outputs.
+
 ## Quickstart (Mock Mode)
 
 ```powershell
@@ -134,6 +143,7 @@ uvx --from pip-audit pip-audit
 
 ## Documentation
 
+- [docs/OPERATOR_RUNBOOK.md](docs/OPERATOR_RUNBOOK.md) — Adapter halts, `uncertain_usd` reconciliation, `reissue` vs. `replace`, and offline receipt/`cost-diff` commands
 - [docs/MERIDIAN_LAYER4_SPEC.md](docs/MERIDIAN_LAYER4_SPEC.md) — Architecture specification and 8-gate roadmap
 - [docs/GATE6_SERVICE.md](docs/GATE6_SERVICE.md) — HTTP API and Docker stack guide
 - [docs/REMEDIATION_MATRIX.md](docs/REMEDIATION_MATRIX.md) — Security/reliability controls mapped to passing tests
